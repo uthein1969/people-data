@@ -2,7 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import { AppUser, AuditLogEntry } from './types';
-import { clearAccessToken, googleSignIn, initAuth, logout } from './lib/auth';
+import {
+  clearAccessToken,
+  formatGoogleAuthError,
+  googleSignIn,
+  initAuth,
+  logout,
+} from './lib/auth';
 import { ensureInitialLoginUsers, ROLE_LABELS, syncUsersCache } from './lib/users';
 import { createAuditEntry } from './lib/auditLog';
 import { LoginScreen } from './components/LoginScreen';
@@ -133,9 +139,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Google Sign-In failed:', err);
-      setGoogleAuthNotice(
-        'Google sign-in was cancelled or blocked. Allow pop-ups and ensure this domain is authorized in Firebase Authentication.'
-      );
+      setGoogleAuthNotice(formatGoogleAuthError(err));
     } finally {
       setIsConnectingGoogle(false);
     }
