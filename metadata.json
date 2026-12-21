@@ -1,0 +1,6 @@
+{
+  "name": "SheetLedger — Google Sheets Data Manager",
+  "description": "Manage Google Sheets records directly from your browser with live CRUD, Myanmar NRC & phone validation, instant search, dynamic columns, and UTF-8 CSV export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
