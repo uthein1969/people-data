@@ -107,7 +107,7 @@ interface WorkspaceViewProps {
   appUsers: AppUser[];
   onSetAppUsers: (users: AppUser[]) => void;
   onSetActiveUser: (user: AppUser) => void;
-  onLogoutAppUser: (notice?: string) => void;
+  onLogoutAppUser: (notice?: string, options?: { skipLog?: boolean }) => void;
   pendingAuthLogs: AuditLogEntry[];
   onConsumePendingAuthLogs: () => void;
   googleUser: User | null;
@@ -178,6 +178,12 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const csvMenuRef = useRef<HTMLDivElement>(null);
   const colMenuRef = useRef<HTMLDivElement>(null);
+  const auditLogsRef = useRef<AuditLogEntry[]>([]);
+  const flushingAuditIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    auditLogsRef.current = auditLogs;
+  }, [auditLogs]);
 
   const usersSheetTab = useMemo(
     () =>
@@ -215,9 +221,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       const existingIds = new Set(prev.map((entry) => entry.id));
       const fresh = pendingAuthLogs.filter((entry) => !existingIds.has(entry.id));
       if (fresh.length === 0) return prev;
-      return [...fresh, ...prev].sort(
+      const merged = [...fresh, ...prev].sort(
         (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
       );
+      auditLogsRef.current = merged;
+      return merged;
     });
     onConsumePendingAuthLogs();
   }, [pendingAuthLogs, onConsumePendingAuthLogs]);
@@ -329,13 +337,42 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       target: string,
       details: string,
       status: AuditStatus = 'SUCCESS',
-      overrideActor?: { username: string; fullName: string; role: UserRole | 'system' }
+      overrideActor?: { username: string; fullName: string; role: UserRole | 'system' },
+      overrideTarget?: { spreadsheetId: string; auditTabTitle: string }
     ) => {
       const entry = buildEntry(category, action, target, details, status, false, overrideActor);
-      setAuditLogs((prev) => [entry, ...prev]);
+      setAuditLogs((prev) => {
+        const next = [entry, ...prev];
+        auditLogsRef.current = next;
+        return next;
+      });
+
+      const targetSpreadsheetId = overrideTarget?.spreadsheetId ?? spreadsheet?.spreadsheetId;
+      const targetAuditTab = overrideTarget?.auditTabTitle ?? auditSheetTab?.title;
+
+      if (targetSpreadsheetId && targetAuditTab && googleToken) {
+        flushingAuditIdsRef.current.add(entry.id);
+        appendAuditLogRows(googleToken, targetSpreadsheetId, [entry], targetAuditTab)
+          .then(() => {
+            setAuditLogs((prev) => {
+              const next = prev.map((item) =>
+                item.id === entry.id ? { ...item, syncedToSheet: true } : item
+              );
+              auditLogsRef.current = next;
+              return next;
+            });
+          })
+          .catch(() => {
+            // Keep as pending if transient network/API failure occurs so no event is lost
+          })
+          .finally(() => {
+            flushingAuditIdsRef.current.delete(entry.id);
+          });
+      }
+
       return entry;
     },
-    [buildEntry]
+    [buildEntry, spreadsheet?.spreadsheetId, auditSheetTab?.title, googleToken]
   );
 
   const appendConfirmedAuditToSheet = useCallback(
@@ -440,8 +477,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   );
 
   const loadSystemSheetsData = useCallback(
-    async (info: SpreadsheetInfo, currentActor: AppUser = activeUser) => {
-      if (!googleToken) return;
+    async (info: SpreadsheetInfo, currentActor: AppUser = activeUser): Promise<boolean> => {
+      if (!googleToken) return false;
       const uTab = info.sheets.find(
         (s) => s.title.toLowerCase() === USER_ACCOUNTS_SHEET_TITLE.toLowerCase()
       );
@@ -466,17 +503,17 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onLogoutAppUser(
                 'Your account is disabled in People_Data / User_Accounts. Contact an Admin User.'
               );
-              return;
+              return false;
             } else if (currentActor.createdBy === 'bootstrap') {
               onLogoutAppUser(
                 'People_Data user accounts are now synced. Please sign in with your People_Data User ID and Password.'
               );
-              return;
+              return false;
             } else {
               onLogoutAppUser(
                 'Your account was not found in People_Data / User_Accounts. Please sign in again.'
               );
-              return;
+              return false;
             }
           }
         }
@@ -487,19 +524,62 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             info.spreadsheetId,
             aTab.title
           );
+          const sheetIds = new Set(sheetLogs.map((l) => l.id));
+          const toAutoFlush = auditLogsRef.current
+            .filter(
+              (p) =>
+                !p.syncedToSheet &&
+                !sheetIds.has(p.id) &&
+                !flushingAuditIdsRef.current.has(p.id)
+            )
+            .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+
+          let flushedIds = new Set<string>();
+          if (toAutoFlush.length > 0) {
+            toAutoFlush.forEach((entry) => flushingAuditIdsRef.current.add(entry.id));
+            try {
+              await appendAuditLogRows(
+                googleToken,
+                info.spreadsheetId,
+                toAutoFlush,
+                aTab.title
+              );
+              flushedIds = new Set(toAutoFlush.map((entry) => entry.id));
+            } catch {
+              // Keep unsynced entries pending if auto-flush fails
+            } finally {
+              toAutoFlush.forEach((entry) => flushingAuditIdsRef.current.delete(entry.id));
+            }
+          }
+
           setAuditLogs((prev) => {
-            const pendingOnly = prev.filter((p) => !p.syncedToSheet);
-            const sheetIds = new Set(sheetLogs.map((l) => l.id));
-            const uniquePending = pendingOnly.filter((p) => !sheetIds.has(p.id));
-            return [...uniquePending, ...sheetLogs].sort(
+            const flushedEntries = toAutoFlush
+              .filter((entry) => flushedIds.has(entry.id))
+              .map((entry) => ({ ...entry, syncedToSheet: true }));
+            const mergedIds = new Set([
+              ...sheetLogs.map((l) => l.id),
+              ...flushedEntries.map((l) => l.id),
+            ]);
+            const stillPending = prev.filter(
+              (p) => !p.syncedToSheet && !mergedIds.has(p.id)
+            );
+            const merged = [...stillPending, ...flushedEntries, ...sheetLogs].sort(
               (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
             );
+            auditLogsRef.current = merged;
+            return merged;
           });
         } else {
-          setAuditLogs((prev) => prev.filter((p) => !p.syncedToSheet));
+          setAuditLogs((prev) => {
+            const next = prev.filter((p) => !p.syncedToSheet);
+            auditLogsRef.current = next;
+            return next;
+          });
         }
+        return true;
       } catch (err) {
         handleApiError(err, 'sheet');
+        return true;
       } finally {
         setIsLoadingSystemData(false);
       }
@@ -534,21 +614,33 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         setSort(null);
         setHiddenColumns(new Set());
         setPage(1);
-        // Keep unsynced local pending logs (e.g., Screen 1 USER_LOGIN) while clearing previously loaded remote logs
-        setAuditLogs((prev) => prev.filter((entry) => !entry.syncedToSheet));
+        // Keep unsynced local pending logs (e.g., Screen 1 USER_LOGIN) so loadSystemSheetsData auto-saves them
+        setAuditLogs((prev) => {
+          const next = prev.filter((entry) => !entry.syncedToSheet);
+          auditLogsRef.current = next;
+          return next;
+        });
         upsertRecentSheet(info);
 
-        await Promise.all([
+        const [, isStillAuthenticated] = await Promise.all([
           loadTabRecords(info.spreadsheetId, firstTab),
           loadSystemSheetsData(info, activeUser),
         ]);
 
-        pushLocalPendingAudit(
-          'SPREADSHEET',
-          'SPREADSHEET_CONNECTED',
-          info.title,
-          `Connected spreadsheet (${info.spreadsheetId}), tab "${firstTab.title}".`
-        );
+        if (isStillAuthenticated) {
+          const aTab = info.sheets.find(
+            (s) => s.title.toLowerCase() === AUDIT_LOGS_SHEET_TITLE.toLowerCase()
+          );
+          pushLocalPendingAudit(
+            'SPREADSHEET',
+            'SPREADSHEET_CONNECTED',
+            info.title,
+            `Connected spreadsheet (${info.spreadsheetId}), tab "${firstTab.title}".`,
+            'SUCCESS',
+            undefined,
+            aTab ? { spreadsheetId: info.spreadsheetId, auditTabTitle: aTab.title } : undefined
+          );
+        }
       } catch (err) {
         handleApiError(err, 'connect');
       }
@@ -1861,8 +1953,30 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setSidebarOpen(false);
+                  if (spreadsheet && auditSheetTab && googleToken) {
+                    const logoutEntry = buildEntry(
+                      'AUTH',
+                      'USER_LOGOUT',
+                      `@${activeUser.username}`,
+                      `Signed out of workspace (@${activeUser.username}).`,
+                      'SUCCESS',
+                      true
+                    );
+                    try {
+                      await appendAuditLogRows(
+                        googleToken,
+                        spreadsheet.spreadsheetId,
+                        [logoutEntry],
+                        auditSheetTab.title
+                      );
+                      onLogoutAppUser(undefined, { skipLog: true });
+                      return;
+                    } catch {
+                      // Fall back to queueing logout event if direct write fails
+                    }
+                  }
                   onLogoutAppUser();
                 }}
                 className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-slate-300 rounded-md hover:bg-red-50 hover:border-red-200 transition-colors whitespace-nowrap"

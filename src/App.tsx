@@ -101,8 +101,8 @@ export default function App() {
   }, []);
 
   const handleLogoutAppUser = useCallback(
-    (notice?: string) => {
-      if (activeAppUser) {
+    (notice?: string, options?: { skipLog?: boolean }) => {
+      if (activeAppUser && !options?.skipLog) {
         const logoutEntry = createAuditEntry({
           actorUsername: activeAppUser.username,
           actorName: activeAppUser.fullName,
