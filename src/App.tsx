@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
-import { AppUser, AuditLogEntry } from './types';
+import { AppUser, AuditLogEntry, USER_ACCOUNTS_SHEET_TITLE } from './types';
 import {
   clearAccessToken,
   formatGoogleAuthError,
@@ -9,12 +9,38 @@ import {
   initAuth,
   logout,
 } from './lib/auth';
+import {
+  extractSpreadsheetId,
+  getSpreadsheetMetadata,
+  readUserAccountsSheet,
+} from './lib/sheetsApi';
 import { ensureInitialLoginUsers, ROLE_LABELS, syncUsersCache } from './lib/users';
 import { createAuditEntry } from './lib/auditLog';
 import { LoginScreen } from './components/LoginScreen';
 import { WorkspaceView } from './components/WorkspaceView';
 
+const DEFAULT_SHEET_STORAGE_KEY = 'sheetledger_default_sheet_id_v1';
+
+function readInitialDefaultSpreadsheet(): { id: string | null; fromUrl: boolean } {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawParam = params.get('sheet') || params.get('spreadsheetId') || '';
+    const extracted = rawParam ? extractSpreadsheetId(rawParam) : null;
+    if (extracted) {
+      localStorage.setItem(DEFAULT_SHEET_STORAGE_KEY, extracted);
+      return { id: extracted, fromUrl: true };
+    }
+    const stored = localStorage.getItem(DEFAULT_SHEET_STORAGE_KEY);
+    return { id: stored || null, fromUrl: false };
+  } catch {
+    return { id: null, fromUrl: false };
+  }
+}
+
 export default function App() {
+  const [initialSheet] = useState(() => readInitialDefaultSpreadsheet());
+  const [defaultSpreadsheetId, setDefaultSpreadsheetId] = useState<string | null>(initialSheet.id);
+
   // Primary App User Login Gate (User ID + Password)
   const [isLoadingUsers, setIsLoadingUsers] = useState(true);
   const [appUsers, setAppUsers] = useState<AppUser[]>([]);
@@ -22,11 +48,25 @@ export default function App() {
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [pendingAuthLogs, setPendingAuthLogs] = useState<AuditLogEntry[]>([]);
 
-  // Google Sheets OAuth Session (strictly in-memory access token)
+  // Google Workspace OAuth Session (strictly in-memory access token)
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
   const [isConnectingGoogle, setIsConnectingGoogle] = useState(false);
+  const [isSyncingDirectory, setIsSyncingDirectory] = useState(false);
   const [googleAuthNotice, setGoogleAuthNotice] = useState<string | null>(null);
+
+  const handleSetDefaultSpreadsheetId = useCallback((spreadsheetId: string | null) => {
+    setDefaultSpreadsheetId(spreadsheetId);
+    try {
+      if (spreadsheetId) {
+        localStorage.setItem(DEFAULT_SHEET_STORAGE_KEY, spreadsheetId);
+      } else {
+        localStorage.removeItem(DEFAULT_SHEET_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
 
   // Load cached People_Data users or seed initial bootstrap admin
   useEffect(() => {
@@ -128,7 +168,10 @@ export default function App() {
     setPendingAuthLogs([]);
   }, []);
 
-  const handleConnectGoogle = useCallback(async () => {
+  const handleConnectGoogle = useCallback(async (): Promise<{
+    user: User;
+    accessToken: string;
+  } | null> => {
     setIsConnectingGoogle(true);
     setGoogleAuthNotice(null);
     try {
@@ -136,14 +179,47 @@ export default function App() {
       if (result) {
         setGoogleUser(result.user);
         setGoogleToken(result.accessToken);
+        return result;
       }
+      return null;
     } catch (err) {
       console.error('Google Sign-In failed:', err);
       setGoogleAuthNotice(formatGoogleAuthError(err));
+      return null;
     } finally {
       setIsConnectingGoogle(false);
     }
   }, []);
+
+  const handleConnectGoogleAndSyncOnLogin = useCallback(async () => {
+    const result = await handleConnectGoogle();
+    if (!result || !defaultSpreadsheetId) return;
+
+    setIsSyncingDirectory(true);
+    try {
+      const meta = await getSpreadsheetMetadata(result.accessToken, defaultSpreadsheetId);
+      const uTab = meta.sheets.find(
+        (s) => s.title.toLowerCase() === USER_ACCOUNTS_SHEET_TITLE.toLowerCase()
+      );
+      if (uTab) {
+        const sheetUsers = await readUserAccountsSheet(
+          result.accessToken,
+          defaultSpreadsheetId,
+          uTab.title
+        );
+        if (sheetUsers.length > 0) {
+          handleSetAppUsers(sheetUsers);
+        }
+      }
+    } catch (err) {
+      console.error('Could not sync User_Accounts from shared spreadsheet:', err);
+      setGoogleAuthNotice(
+        'Connected to Google, but could not access the shared spreadsheet. Verify your Google account has been shared on People_Data.'
+      );
+    } finally {
+      setIsSyncingDirectory(false);
+    }
+  }, [handleConnectGoogle, defaultSpreadsheetId, handleSetAppUsers]);
 
   const handleDisconnectGoogle = useCallback(async () => {
     await logout();
@@ -173,6 +249,13 @@ export default function App() {
       <LoginScreen
         users={appUsers}
         notice={loginNotice}
+        defaultSpreadsheetId={defaultSpreadsheetId}
+        openedViaShareLink={initialSheet.fromUrl}
+        googleEmail={googleUser && googleToken ? googleUser.email : null}
+        isConnectingGoogle={isConnectingGoogle}
+        isSyncingDirectory={isSyncingDirectory}
+        googleAuthNotice={googleAuthNotice}
+        onConnectGoogleAndSync={handleConnectGoogleAndSyncOnLogin}
         onLoginSuccess={handleAppLoginSuccess}
         onLoginFailure={handleAppLoginFailure}
       />
@@ -184,6 +267,8 @@ export default function App() {
     <WorkspaceView
       activeUser={activeAppUser}
       appUsers={appUsers}
+      defaultSpreadsheetId={defaultSpreadsheetId}
+      onSetDefaultSpreadsheetId={handleSetDefaultSpreadsheetId}
       onSetAppUsers={handleSetAppUsers}
       onSetActiveUser={setActiveAppUser}
       onLogoutAppUser={handleLogoutAppUser}
@@ -193,7 +278,9 @@ export default function App() {
       googleToken={googleToken}
       isConnectingGoogle={isConnectingGoogle}
       googleAuthNotice={googleAuthNotice}
-      onConnectGoogle={handleConnectGoogle}
+      onConnectGoogle={async () => {
+        await handleConnectGoogle();
+      }}
       onDisconnectGoogle={handleDisconnectGoogle}
       onGoogleSessionExpired={handleGoogleSessionExpired}
     />

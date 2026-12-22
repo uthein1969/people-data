@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Ban,
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Mail,
   Pencil,
   RefreshCw,
   Search,
@@ -26,9 +29,12 @@ import {
   ROLE_LABELS,
   validateUserForm,
 } from '../lib/users';
+import { buildDirectAppShareLink } from '../lib/shareApi';
 
 interface UserManagementViewProps {
+  spreadsheetId: string | null;
   spreadsheetTitle: string | null;
+  spreadsheetUrl: string | null;
   hasSystemSheets: boolean;
   users: AppUser[];
   activeUser: AppUser;
@@ -43,6 +49,7 @@ interface UserManagementViewProps {
       password: string;
       role: UserRole;
       status: UserStatus;
+      shareViaGmail: boolean;
     },
     onComplete: () => void
   ) => void;
@@ -55,16 +62,27 @@ interface UserManagementViewProps {
       password?: string;
       role: UserRole;
       status: UserStatus;
+      shareViaGmail: boolean;
     },
     onComplete: () => void
   ) => void;
   onRequestDeleteUser: (user: AppUser) => void;
+  onRequestShareUserSheet: (
+    input: {
+      user: AppUser;
+      recipientEmail: string;
+      customNote: string;
+    },
+    onComplete: () => void
+  ) => void;
 }
 
 const ROLE_ORDER: UserRole[] = ['viewer', 'editor', 'admin'];
 
 export const UserManagementView: React.FC<UserManagementViewProps> = ({
+  spreadsheetId,
   spreadsheetTitle,
+  spreadsheetUrl,
   hasSystemSheets,
   users,
   activeUser,
@@ -74,6 +92,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   onRequestCreateUser,
   onRequestUpdateUser,
   onRequestDeleteUser,
+  onRequestShareUserSheet,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
@@ -87,8 +106,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('viewer');
   const [status, setStatus] = useState<UserStatus>('active');
+  const [shareViaGmail, setShareViaGmail] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // Share Sheet Link via Gmail modal state
+  const [shareTargetUser, setShareTargetUser] = useState<AppUser | null>(null);
+  const [shareEmail, setShareEmail] = useState('');
+  const [shareNote, setShareNote] = useState('');
+  const [shareEmailError, setShareEmailError] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const directAppShareUrl = useMemo(
+    () => (spreadsheetId ? buildDirectAppShareLink(spreadsheetId) : ''),
+    [spreadsheetId]
+  );
 
   const openCreateModal = () => {
     setEditingUser(null);
@@ -98,6 +130,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setPassword('');
     setRole('viewer');
     setStatus('active');
+    setShareViaGmail(true);
     setShowPassword(false);
     setErrors({});
     setFormOpen(true);
@@ -111,19 +144,31 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setPassword('');
     setRole(user.role);
     setStatus(user.status);
+    setShareViaGmail(false);
     setShowPassword(false);
     setErrors({});
     setFormOpen(true);
   };
 
+  const openShareModal = (user: AppUser) => {
+    setShareTargetUser(user);
+    setShareEmail(user.email || '');
+    setShareNote('');
+    setShareEmailError(null);
+    setCopiedLink(false);
+  };
+
   useEffect(() => {
-    if (!formOpen) return;
+    if (!formOpen && !shareTargetUser) return;
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFormOpen(false);
+      if (e.key === 'Escape') {
+        setFormOpen(false);
+        setShareTargetUser(null);
+      }
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [formOpen]);
+  }, [formOpen, shareTargetUser]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -151,6 +196,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       users,
       editingUser ? editingUser.id : null
     );
+    const trimmedEmail = email.trim();
+    if (shareViaGmail && !trimmedEmail) {
+      formErrors.email = 'Gmail address is required to share the Google Sheet link.';
+    }
     setErrors(formErrors);
     if (Object.keys(formErrors).length > 0) return;
 
@@ -164,6 +213,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           password: password || undefined,
           role,
           status,
+          shareViaGmail: Boolean(shareViaGmail && trimmedEmail),
         },
         () => setFormOpen(false)
       );
@@ -176,9 +226,40 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           password,
           role,
           status,
+          shareViaGmail: Boolean(shareViaGmail && trimmedEmail),
         },
         () => setFormOpen(false)
       );
+    }
+  };
+
+  const handleShareSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!shareTargetUser) return;
+    const trimmed = shareEmail.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setShareEmailError('Please enter a valid Gmail or Google account email address.');
+      return;
+    }
+    setShareEmailError(null);
+    onRequestShareUserSheet(
+      {
+        user: shareTargetUser,
+        recipientEmail: trimmed,
+        customNote: shareNote.trim(),
+      },
+      () => setShareTargetUser(null)
+    );
+  };
+
+  const handleCopyDirectLink = async () => {
+    if (!directAppShareUrl) return;
+    try {
+      await navigator.clipboard.writeText(directAppShareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted environments
     }
   };
 
@@ -416,6 +497,17 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openShareModal(u)}
+                            disabled={!hasSystemSheets || !spreadsheetId}
+                            title="Share Google Sheet access and send direct link via Gmail"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:text-emerald-900 hover:bg-emerald-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
+                          >
+                            <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Share via Gmail</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => openEditModal(u)}
@@ -656,6 +748,36 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                     </select>
                   </div>
                 </div>
+
+                {/* Google Sheet Share & Gmail Direct Link option */}
+                <div className="pt-2 border-t border-slate-100">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={shareViaGmail}
+                      onChange={(e) => {
+                        setShareViaGmail(e.target.checked);
+                        if (!e.target.checked && errors.email) {
+                          setErrors((prev) => {
+                            const next = { ...prev };
+                            delete next.email;
+                            return next;
+                          });
+                        }
+                      }}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-emerald-700"
+                    />
+                    <span className="text-xs leading-relaxed text-slate-700">
+                      <span className="font-semibold text-slate-900">
+                        Share Google Sheet &amp; send direct link via Gmail
+                      </span>
+                      <span className="block text-[11px] text-slate-500 mt-0.5">
+                        Grants {role === 'viewer' ? 'Viewer (Read-Only)' : 'Editor'} permission on{' '}
+                        <span className="font-mono text-slate-700">{spreadsheetTitle}</span> and emails the direct SheetLedger login link so this user opens the Main Form immediately.
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
 
               <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3">
@@ -671,6 +793,158 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   className="px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors whitespace-nowrap"
                 >
                   {editingUser ? 'Review & Save to Sheet' : 'Review & Add to Sheet'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Share Google Sheet & Direct Link via Gmail Modal */}
+      {shareTargetUser && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/45 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-user-sheet-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShareTargetUser(null);
+          }}
+        >
+          <div className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-xl overflow-hidden">
+            <div className="px-6 pt-5 pb-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Mail className="h-5 w-5 text-emerald-700 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h2
+                    id="share-user-sheet-title"
+                    className="font-display text-base font-semibold text-slate-900 truncate"
+                  >
+                    Share Sheet Link via Gmail · @{shareTargetUser.username}
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">
+                    {shareTargetUser.fullName} · {ROLE_LABELS[shareTargetUser.role]}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareTargetUser(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
+                aria-label="Close share modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleShareSubmit} noValidate>
+              <div className="px-6 py-5 space-y-4">
+                <p className="text-xs leading-relaxed text-slate-600">
+                  Shares <span className="font-mono text-slate-800">{spreadsheetTitle}</span> in Google Drive with{' '}
+                  <span className="font-semibold text-slate-800">
+                    {shareTargetUser.role === 'viewer' ? 'Viewer (Read-Only)' : 'Editor'}
+                  </span>{' '}
+                  access and sends a Gmail invitation containing the direct SheetLedger link.
+                </p>
+
+                <div>
+                  <label
+                    htmlFor="share-recipient-email"
+                    className="block text-xs font-semibold text-slate-800 mb-1.5"
+                  >
+                    Recipient Gmail Address <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="share-recipient-email"
+                    type="email"
+                    autoFocus
+                    value={shareEmail}
+                    onChange={(e) => {
+                      setShareEmail(e.target.value);
+                      if (shareEmailError) setShareEmailError(null);
+                    }}
+                    placeholder="user@gmail.com"
+                    className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg text-slate-900 focus:outline-none ${
+                      shareEmailError
+                        ? 'border-red-400 focus:border-red-600'
+                        : 'border-slate-300 focus:border-emerald-700'
+                    }`}
+                  />
+                  {shareEmailError && (
+                    <p className="mt-1 flex items-center gap-1 text-xs text-red-600">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{shareEmailError}</span>
+                    </p>
+                  )}
+                </div>
+
+                {directAppShareUrl && (
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        Direct App Link (included in Gmail)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyDirectLink}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                      >
+                        {copiedLink ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Copy Link</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="font-mono text-[11px] text-slate-700 break-all">
+                      {directAppShareUrl}
+                    </p>
+                    {spreadsheetUrl && (
+                      <p className="text-[11px] text-slate-500 truncate">
+                        Google Sheet: {spreadsheetUrl}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="share-custom-note"
+                    className="block text-xs font-semibold text-slate-800 mb-1.5"
+                  >
+                    Message Note <span className="font-normal text-slate-400">(Optional)</span>
+                  </label>
+                  <textarea
+                    id="share-custom-note"
+                    rows={2}
+                    value={shareNote}
+                    onChange={(e) => setShareNote(e.target.value)}
+                    placeholder="e.g. Please use your assigned User ID and Password to search records."
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:outline-none resize-none"
+                  />
+                </div>
+              </div>
+
+              <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShareTargetUser(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors whitespace-nowrap"
+                >
+                  <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Review &amp; Share via Gmail</span>
                 </button>
               </div>
             </form>

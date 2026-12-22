@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FolderSync,
   KeyRound,
+  Loader2,
   LogOut,
   Menu,
   Plus,
@@ -71,6 +72,13 @@ import {
   ROLE_LABELS,
 } from '../lib/users';
 import { createAuditEntry, exportAuditLogsCsv } from '../lib/auditLog';
+import {
+  buildDirectAppShareLink,
+  getDriveRoleForAppRole,
+  sendShareInviteEmail,
+  ShareApiError,
+  shareSpreadsheetWithEmail,
+} from '../lib/shareApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { SpreadsheetConnectView } from './SpreadsheetConnectView';
 import { RecordTable } from './RecordTable';
@@ -105,6 +113,8 @@ function saveRecentSheets(list: RecentSpreadsheet[]): void {
 interface WorkspaceViewProps {
   activeUser: AppUser;
   appUsers: AppUser[];
+  defaultSpreadsheetId: string | null;
+  onSetDefaultSpreadsheetId: (spreadsheetId: string | null) => void;
   onSetAppUsers: (users: AppUser[]) => void;
   onSetActiveUser: (user: AppUser) => void;
   onLogoutAppUser: (notice?: string, options?: { skipLog?: boolean }) => void;
@@ -122,6 +132,8 @@ interface WorkspaceViewProps {
 export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   activeUser,
   appUsers,
+  defaultSpreadsheetId,
+  onSetDefaultSpreadsheetId,
   onSetAppUsers,
   onSetActiveUser,
   onLogoutAppUser,
@@ -148,6 +160,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const [headers, setHeaders] = useState<string[]>([]);
   const [records, setRecords] = useState<SheetRecord[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
+  const [isAutoOpeningSheet, setIsAutoOpeningSheet] = useState(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
@@ -180,6 +193,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const colMenuRef = useRef<HTMLDivElement>(null);
   const auditLogsRef = useRef<AuditLogEntry[]>([]);
   const flushingAuditIdsRef = useRef<Set<string>>(new Set());
+  const skipAutoOpenRef = useRef(false);
+  const autoOpenAttemptedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     auditLogsRef.current = auditLogs;
@@ -597,6 +612,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const handleConnectSpreadsheet = useCallback(
     async (spreadsheetId: string) => {
       if (!googleToken) return;
+      skipAutoOpenRef.current = false;
       setConnectError(null);
       try {
         const info = await getSpreadsheetMetadata(googleToken, spreadsheetId);
@@ -604,6 +620,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           throw new Error('This spreadsheet has no sheets.');
         }
         setSpreadsheet(info);
+        onSetDefaultSpreadsheetId(info.spreadsheetId);
         const regularTabs = info.sheets.filter((s) => !isSystemSheetTab(s.title));
         const firstTab = regularTabs[0] || info.sheets[0];
         setActiveSheet(firstTab);
@@ -648,6 +665,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     [
       googleToken,
       activeUser,
+      onSetDefaultSpreadsheetId,
       upsertRecentSheet,
       loadTabRecords,
       loadSystemSheetsData,
@@ -655,6 +673,28 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       handleApiError,
     ]
   );
+
+  // Automatically open default or shared People_Data spreadsheet straight into Main Form
+  useEffect(() => {
+    if (!googleToken || spreadsheet || skipAutoOpenRef.current) return;
+    const targetId = defaultSpreadsheetId || recentSheets[0]?.spreadsheetId || null;
+    if (!targetId) return;
+
+    const attemptKey = `${googleToken}:${targetId}`;
+    if (autoOpenAttemptedKeyRef.current === attemptKey) return;
+    autoOpenAttemptedKeyRef.current = attemptKey;
+
+    let cancelled = false;
+    setIsAutoOpeningSheet(true);
+    handleConnectSpreadsheet(targetId).finally(() => {
+      if (!cancelled) {
+        setIsAutoOpeningSheet(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [googleToken, spreadsheet, defaultSpreadsheetId, recentSheets, handleConnectSpreadsheet]);
 
   const handleCreateSpreadsheet = useCallback(
     async (title: string) => {
@@ -724,6 +764,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             setAuditLogs((prev) => prev.map((l) => ({ ...l, syncedToSheet: true })));
 
             setSpreadsheet(info);
+            onSetDefaultSpreadsheetId(info.spreadsheetId);
             const firstTab =
               info.sheets.find((s) => !isSystemSheetTab(s.title)) || info.sheets[0];
             setActiveSheet(firstTab);
@@ -758,6 +799,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       activeUser,
       googleUser?.email,
       auditLogs,
+      onSetDefaultSpreadsheetId,
       upsertRecentSheet,
       loadTabRecords,
       loadSystemSheetsData,
@@ -1349,6 +1391,101 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   // --- Confirmed User_Accounts Sheet Mutations (Admin Only) ---
 
+  const executeShareSheetAndSendGmail = useCallback(
+    async (params: {
+      targetUser: AppUser;
+      recipientEmail: string;
+      customNote?: string;
+    }) => {
+      if (!spreadsheet || !googleToken) return;
+      const appShareUrl = buildDirectAppShareLink(spreadsheet.spreadsheetId);
+      const driveRoleLabel =
+        getDriveRoleForAppRole(params.targetUser.role) === 'reader'
+          ? 'Viewer (Read-Only)'
+          : 'Editor';
+
+      await shareSpreadsheetWithEmail(
+        googleToken,
+        spreadsheet.spreadsheetId,
+        params.recipientEmail,
+        params.targetUser.role
+      );
+
+      await sendShareInviteEmail(googleToken, {
+        toEmail: params.recipientEmail,
+        recipientName: params.targetUser.fullName,
+        userId: params.targetUser.username,
+        appRole: params.targetUser.role,
+        spreadsheetTitle: spreadsheet.title,
+        spreadsheetUrl: spreadsheet.spreadsheetUrl,
+        appShareUrl,
+        customNote: params.customNote,
+      });
+
+      await appendConfirmedAuditToSheet(
+        spreadsheet.spreadsheetId,
+        auditSheetTab?.title ?? null,
+        'USER',
+        'USER_SHEET_SHARED',
+        `@${params.targetUser.username} (${params.recipientEmail})`,
+        `Shared "${spreadsheet.title}" as ${driveRoleLabel} in Google Drive and emailed direct link (${appShareUrl}) via Gmail.`
+      );
+    },
+    [spreadsheet, googleToken, auditSheetTab?.title, appendConfirmedAuditToSheet]
+  );
+
+  const handleRequestShareUserSheet = (
+    input: {
+      user: AppUser;
+      recipientEmail: string;
+      customNote: string;
+    },
+    onComplete: () => void
+  ) => {
+    if (!permissions.canManageUsers || !spreadsheet || !googleToken) return;
+
+    const drivePermissionLabel =
+      input.user.role === 'viewer' ? 'Viewer (Read-Only)' : 'Editor';
+    const directUrl = buildDirectAppShareLink(spreadsheet.spreadsheetId);
+
+    setConfirmDialog({
+      isOpen: true,
+      title: `Share "${spreadsheet.title}" and send Gmail link to ${input.recipientEmail}?`,
+      description: `Grants ${drivePermissionLabel} permission on "${spreadsheet.title}" in Google Drive, emails the direct SheetLedger link via Gmail, and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`,
+      details: [
+        { label: 'User Account', value: `${input.user.fullName} (@${input.user.username})` },
+        { label: 'Access Right', value: ROLE_LABELS[input.user.role] },
+        { label: 'Recipient Gmail', value: input.recipientEmail },
+        { label: 'Google Drive Access', value: drivePermissionLabel },
+        { label: 'Direct App Link', value: directUrl },
+      ],
+      confirmLabel: 'Share & Send Gmail',
+      cancelLabel: 'Cancel',
+      variant: 'primary',
+      onConfirm: async () => {
+        try {
+          await executeShareSheetAndSendGmail({
+            targetUser: input.user,
+            recipientEmail: input.recipientEmail,
+            customNote: input.customNote,
+          });
+          onComplete();
+          showToast(`Shared "${spreadsheet.title}" and sent Gmail link to ${input.recipientEmail}.`);
+        } catch (err) {
+          if (err instanceof ShareApiError && err.code === 'AUTH') {
+            onGoogleSessionExpired();
+            return;
+          }
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Could not share Google Sheet or send Gmail invitation.';
+          showToast(msg, 'error');
+        }
+      },
+    });
+  };
+
   const handleRequestCreateUser = (
     input: {
       username: string;
@@ -1357,23 +1494,40 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       password: string;
       role: UserRole;
       status: UserStatus;
+      shareViaGmail: boolean;
     },
     onComplete: () => void
   ) => {
     if (!permissions.canManageUsers || !spreadsheet || !usersSheetTab || !googleToken) return;
 
+    const trimmedEmail = input.email.trim().toLowerCase();
+    const shouldShare = Boolean(input.shareViaGmail && trimmedEmail);
+    const drivePermissionLabel = input.role === 'viewer' ? 'Viewer (Read-Only)' : 'Editor';
+
     setConfirmDialog({
       isOpen: true,
-      title: `Create login user "@${input.username.trim()}" in ${USER_ACCOUNTS_SHEET_TITLE}?`,
-      description: `Appends this login account to "${spreadsheet.title} / ${usersSheetTab.title}" and records the creation in ${AUDIT_LOGS_SHEET_TITLE}.`,
+      title: shouldShare
+        ? `Create "@${input.username.trim()}" & share "${spreadsheet.title}" via Gmail?`
+        : `Create login user "@${input.username.trim()}" in ${USER_ACCOUNTS_SHEET_TITLE}?`,
+      description: shouldShare
+        ? `Appends this login account to "${spreadsheet.title} / ${usersSheetTab.title}", grants ${drivePermissionLabel} access in Google Drive, sends the direct SheetLedger link via Gmail, and logs both actions in ${AUDIT_LOGS_SHEET_TITLE}.`
+        : `Appends this login account to "${spreadsheet.title} / ${usersSheetTab.title}" and records the creation in ${AUDIT_LOGS_SHEET_TITLE}.`,
       details: [
         { label: 'Full Name', value: input.fullName.trim() },
         { label: 'User ID', value: `@${input.username.trim()}` },
-        { label: 'Email', value: input.email.trim() || '—' },
+        { label: 'Email', value: trimmedEmail || '—' },
         { label: 'Access Right', value: ROLE_LABELS[input.role] },
         { label: 'Status', value: input.status },
+        ...(shouldShare
+          ? [
+              {
+                label: 'Google Drive & Gmail',
+                value: `Share as ${drivePermissionLabel} & send invite link`,
+              },
+            ]
+          : []),
       ],
-      confirmLabel: 'Create User',
+      confirmLabel: shouldShare ? 'Create & Share via Gmail' : 'Create User',
       cancelLabel: 'Cancel',
       variant: 'primary',
       onConfirm: async () => {
@@ -1393,9 +1547,40 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             `@${newUser.username}`,
             `Created ${ROLE_LABELS[newUser.role]} account for ${newUser.fullName} (Status: ${newUser.status}) in ${USER_ACCOUNTS_SHEET_TITLE}.`
           );
+
+          let shareErrorMsg: string | null = null;
+          if (shouldShare) {
+            try {
+              await executeShareSheetAndSendGmail({
+                targetUser: newUser,
+                recipientEmail: trimmedEmail,
+              });
+            } catch (shareErr) {
+              if (shareErr instanceof ShareApiError && shareErr.code === 'AUTH') {
+                onGoogleSessionExpired();
+                return;
+              }
+              shareErrorMsg =
+                shareErr instanceof Error
+                  ? shareErr.message
+                  : 'Failed to share sheet or send Gmail invite.';
+            }
+          }
+
           onComplete();
           await loadSystemSheetsData(spreadsheet, activeUser);
-          showToast(`Login user @${newUser.username} saved to ${USER_ACCOUNTS_SHEET_TITLE}.`);
+          if (shareErrorMsg) {
+            showToast(
+              `User @${newUser.username} saved, but sharing failed: ${shareErrorMsg}`,
+              'error'
+            );
+          } else if (shouldShare) {
+            showToast(
+              `Created @${newUser.username}, shared "${spreadsheet.title}", and emailed link to ${trimmedEmail}.`
+            );
+          } else {
+            showToast(`Login user @${newUser.username} saved to ${USER_ACCOUNTS_SHEET_TITLE}.`);
+          }
         } catch (err) {
           handleApiError(err, 'sheet');
         }
@@ -1412,12 +1597,17 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       password?: string;
       role: UserRole;
       status: UserStatus;
+      shareViaGmail: boolean;
     },
     onComplete: () => void
   ) => {
     if (!permissions.canManageUsers || !spreadsheet || !usersSheetTab || !googleToken) return;
     const previous = appUsers.find((u) => u.id === input.id);
     if (!previous || !previous.rowIndex) return;
+
+    const trimmedEmail = input.email.trim().toLowerCase();
+    const shouldShare = Boolean(input.shareViaGmail && trimmedEmail);
+    const drivePermissionLabel = input.role === 'viewer' ? 'Viewer (Read-Only)' : 'Editor';
 
     const changes: Array<{ label: string; value: string }> = [];
     if (previous.fullName !== input.fullName.trim()) {
@@ -1426,10 +1616,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     if (previous.username !== input.username.trim()) {
       changes.push({ label: 'User ID', value: `@${previous.username} → @${input.username.trim()}` });
     }
-    if (previous.email !== input.email.trim().toLowerCase()) {
+    if (previous.email !== trimmedEmail) {
       changes.push({
         label: 'Email',
-        value: `${previous.email || '—'} → ${input.email.trim().toLowerCase() || '—'}`,
+        value: `${previous.email || '—'} → ${trimmedEmail || '—'}`,
       });
     }
     if (previous.role !== input.role) {
@@ -1444,16 +1634,24 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     if (input.password) {
       changes.push({ label: 'Password', value: 'Updated' });
     }
+    if (shouldShare) {
+      changes.push({
+        label: 'Google Drive & Gmail',
+        value: `Share as ${drivePermissionLabel} & send invite link to ${trimmedEmail}`,
+      });
+    }
 
     setConfirmDialog({
       isOpen: true,
       title: `Update "@${previous.username}" in ${USER_ACCOUNTS_SHEET_TITLE}?`,
-      description: `Updates Row ${previous.rowIndex} in "${spreadsheet.title} / ${usersSheetTab.title}" and records this change in ${AUDIT_LOGS_SHEET_TITLE}.`,
+      description: shouldShare
+        ? `Updates Row ${previous.rowIndex} in "${spreadsheet.title} / ${usersSheetTab.title}", shares "${spreadsheet.title}" via Google Drive & Gmail, and logs all changes in ${AUDIT_LOGS_SHEET_TITLE}.`
+        : `Updates Row ${previous.rowIndex} in "${spreadsheet.title} / ${usersSheetTab.title}" and records this change in ${AUDIT_LOGS_SHEET_TITLE}.`,
       details:
         changes.length > 0
           ? changes
           : [{ label: 'Account', value: `@${previous.username} (No field changes)` }],
-      confirmLabel: 'Save User Changes',
+      confirmLabel: shouldShare ? 'Save & Share via Gmail' : 'Save User Changes',
       cancelLabel: 'Cancel',
       variant: 'primary',
       onConfirm: async () => {
@@ -1478,9 +1676,40 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             `@${updated.username}`,
             changeSummary
           );
+
+          let shareErrorMsg: string | null = null;
+          if (shouldShare) {
+            try {
+              await executeShareSheetAndSendGmail({
+                targetUser: updated,
+                recipientEmail: trimmedEmail,
+              });
+            } catch (shareErr) {
+              if (shareErr instanceof ShareApiError && shareErr.code === 'AUTH') {
+                onGoogleSessionExpired();
+                return;
+              }
+              shareErrorMsg =
+                shareErr instanceof Error
+                  ? shareErr.message
+                  : 'Failed to share sheet or send Gmail invite.';
+            }
+          }
+
           onComplete();
           await loadSystemSheetsData(spreadsheet, activeUser);
-          showToast(`Updated @${updated.username} in ${USER_ACCOUNTS_SHEET_TITLE}.`);
+          if (shareErrorMsg) {
+            showToast(
+              `Updated @${updated.username}, but sharing failed: ${shareErrorMsg}`,
+              'error'
+            );
+          } else if (shouldShare) {
+            showToast(
+              `Updated @${updated.username} and emailed "${spreadsheet.title}" link to ${trimmedEmail}.`
+            );
+          } else {
+            showToast(`Updated @${updated.username} in ${USER_ACCOUNTS_SHEET_TITLE}.`);
+          }
         } catch (err) {
           handleApiError(err, 'sheet');
         }
@@ -1806,6 +2035,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        skipAutoOpenRef.current = true;
                         setSpreadsheet(null);
                         setActiveSheet(null);
                         setHeaders([]);
@@ -2141,7 +2371,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         <main className="flex-1 min-w-0">
           {section === 'users' && permissions.canManageUsers && activeUser ? (
             <UserManagementView
+              spreadsheetId={spreadsheet?.spreadsheetId ?? null}
               spreadsheetTitle={spreadsheet?.title ?? null}
+              spreadsheetUrl={spreadsheet?.spreadsheetUrl ?? null}
               hasSystemSheets={hasSystemSheets}
               users={appUsers}
               activeUser={activeUser}
@@ -2151,6 +2383,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onRequestCreateUser={handleRequestCreateUser}
               onRequestUpdateUser={handleRequestUpdateUser}
               onRequestDeleteUser={handleRequestDeleteUser}
+              onRequestShareUserSheet={handleRequestShareUserSheet}
             />
           ) : section === 'audit' ? (
             <AuditLogView
@@ -2171,13 +2404,16 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 <div>
                   <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
                     <FileSpreadsheet className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Step 2 · Connect Google Sheets</span>
+                    <span>Connect Google Sheets</span>
                   </div>
                   <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-900">
-                    Connect Google Sheets to Open People_Data
+                    Connect Google to Open Main Form
                   </h1>
                   <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    Signed in as <span className="font-semibold text-slate-900">{activeUser.fullName}</span> ({ROLE_LABELS[activeUser.role]}). Authorize Google Sheets to create or open your <span className="font-mono text-slate-800">People_Data</span> spreadsheet, sync <span className="font-mono text-slate-800">{USER_ACCOUNTS_SHEET_TITLE}</span>, and record actions in <span className="font-mono text-slate-800">{AUDIT_LOGS_SHEET_TITLE}</span>.
+                    Signed in as <span className="font-semibold text-slate-900">{activeUser.fullName}</span> ({ROLE_LABELS[activeUser.role]}).{' '}
+                    {defaultSpreadsheetId
+                      ? 'Authorize your shared Google account once to open People_Data directly into the Main Form.'
+                      : `Authorize Google Sheets to open or create your People_Data spreadsheet (${USER_ACCOUNTS_SHEET_TITLE} & ${AUDIT_LOGS_SHEET_TITLE}).`}
                   </p>
                 </div>
 
@@ -2195,15 +2431,25 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                   <GoogleSignInButton
                     onClick={onConnectGoogle}
                     isLoading={isConnectingGoogle}
-                    label="Connect with Google"
+                    label={defaultSpreadsheetId ? 'Connect Google & Open Form' : 'Connect with Google'}
                     loadingLabel="Connecting to Google..."
                   />
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
-                  Google OAuth tokens are kept strictly in browser memory for this session. Every spreadsheet edit, column addition, user change, or row deletion requires your explicit confirmation.
+                  Google OAuth tokens are kept strictly in browser memory for this session. Every spreadsheet edit, share, or deletion requires your explicit confirmation.
                 </div>
               </div>
+            </div>
+          ) : isAutoOpeningSheet && !spreadsheet ? (
+            <div className="max-w-xl mx-auto px-4 sm:px-6 py-20 text-center space-y-3">
+              <Loader2 className="h-7 w-7 animate-spin text-emerald-700 mx-auto" aria-hidden="true" />
+              <p className="font-display text-base font-semibold text-slate-900">
+                Opening People_Data Main Form...
+              </p>
+              <p className="text-xs text-slate-500">
+                Loading records and verifying your account permissions from Google Sheets.
+              </p>
             </div>
           ) : !spreadsheet ? (
             <SpreadsheetConnectView

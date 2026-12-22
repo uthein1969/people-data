@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  CheckCircle2,
   ClipboardList,
   Columns3,
   Eye,
@@ -13,10 +14,18 @@ import {
 } from 'lucide-react';
 import { AppUser, DEFAULT_BASE_COLUMNS } from '../types';
 import { isBootstrapAdminOnly, verifyUserCredentials } from '../lib/users';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface LoginScreenProps {
   users: AppUser[];
   notice: string | null;
+  defaultSpreadsheetId: string | null;
+  openedViaShareLink: boolean;
+  googleEmail: string | null;
+  isConnectingGoogle: boolean;
+  isSyncingDirectory: boolean;
+  googleAuthNotice: string | null;
+  onConnectGoogleAndSync: () => Promise<void>;
   onLoginSuccess: (user: AppUser) => void;
   onLoginFailure: (attemptedUserId: string, reason: string) => void;
 }
@@ -24,6 +33,13 @@ interface LoginScreenProps {
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   users,
   notice,
+  defaultSpreadsheetId,
+  openedViaShareLink,
+  googleEmail,
+  isConnectingGoogle,
+  isSyncingDirectory,
+  googleAuthNotice,
+  onConnectGoogleAndSync,
   onLoginSuccess,
   onLoginFailure,
 }) => {
@@ -53,7 +69,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           setError('This account is disabled. Please contact an Admin User.');
           onLoginFailure(trimmedId, 'Account disabled');
         } else if (result.reason === 'NOT_FOUND') {
-          setError('Invalid User ID or Password.');
+          setError(
+            defaultSpreadsheetId && !googleEmail
+              ? 'Account not found in this browser yet. Connect Google below first to sync People_Data accounts, then sign in again.'
+              : 'Invalid User ID or Password.'
+          );
           onLoginFailure(trimmedId, 'User not found');
         } else {
           setError('Invalid User ID or Password.');
@@ -82,7 +102,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     {
       icon: ClipboardList,
       title: 'Complete Action Audit Trail',
-      desc: 'Tracks logins, record updates, column additions, user changes, and CSV exports in People_Data / Audit_Logs.',
+      desc: 'Tracks logins, record updates, column additions, user changes, and CSV exports directly in People_Data / Audit_Logs.',
     },
     {
       icon: Columns3,
@@ -128,8 +148,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </h1>
 
                 <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Enter your User ID and Password to access the workspace according to your assigned access rights.
+                  Enter your User ID and Password to open the main form according to your assigned access rights.
                 </p>
+
+                {openedViaShareLink && !googleEmail && (
+                  <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-3 text-xs text-emerald-950 leading-relaxed">
+                    <p className="font-semibold">Shared People_Data Link Detected</p>
+                    <p className="mt-0.5 text-emerald-900">
+                      Connect your shared Gmail below first to sync your user account and open the Main Form directly after sign-in.
+                    </p>
+                  </div>
+                )}
 
                 {activeError && (
                   <div
@@ -201,16 +230,53 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                   <button
                     type="submit"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isSyncingDirectory}
                     className="w-full h-11 inline-flex items-center justify-center gap-2 px-4 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors whitespace-nowrap disabled:opacity-60 mt-2"
                   >
                     {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                     <span>{isSubmitting ? 'Verifying...' : 'Sign In'}</span>
                   </button>
                 </form>
+
+                {/* Google Sheet Quick Connect so Main Form opens immediately after Sign In */}
+                {defaultSpreadsheetId && (
+                  <div className="mt-6 pt-5 border-t border-slate-200 space-y-3">
+                    {googleEmail ? (
+                      <div className="flex items-start gap-2 text-xs text-emerald-800">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Google Sheets ready (<span className="font-medium">{googleEmail}</span>). Signing in will open the Main Form directly.
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          Connect Google before signing in to sync <span className="font-mono text-slate-800">User_Accounts</span> and open the Main Form immediately.
+                        </p>
+                        {googleAuthNotice && (
+                          <div
+                            role="alert"
+                            className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                          >
+                            <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>{googleAuthNotice}</span>
+                          </div>
+                        )}
+                        <GoogleSignInButton
+                          onClick={onConnectGoogleAndSync}
+                          isLoading={isConnectingGoogle || isSyncingDirectory}
+                          label="Connect Google for Direct Open"
+                          loadingLabel={
+                            isSyncingDirectory ? 'Syncing accounts...' : 'Connecting Google...'
+                          }
+                        />
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {showBootstrapHint && (
+              {showBootstrapHint && !openedViaShareLink && (
                 <div className="mt-6 pt-5 border-t border-slate-200 text-xs text-slate-600 leading-relaxed">
                   <p className="font-semibold text-slate-800">Initial Admin Credentials</p>
                   <p className="mt-1 font-mono text-slate-700">
@@ -258,7 +324,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
 
               <div className="mt-4 pt-4 border-t border-slate-200 text-xs text-slate-500">
-                Google Sheets access is connected after user sign-in, with explicit confirmation before every spreadsheet edit or deletion.
+                Google Drive sharing and Gmail invite links let View &amp; Search Users jump straight into the Main Form after sign-in, while every edit or deletion requires explicit confirmation.
               </div>
             </div>
           </div>
