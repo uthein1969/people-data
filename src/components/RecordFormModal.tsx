@@ -13,6 +13,8 @@ import {
 import {
   ATTACHMENT_COLUMNS,
   AttachmentColumnKey,
+  getColumnDisplayLabel,
+  isNrcOrPassportColumn,
   PendingAttachmentsMap,
   SheetRecord,
 } from '../types';
@@ -64,6 +66,9 @@ const ATTACHMENT_SLOT_META: Record<
 };
 
 function getFieldPlaceholder(header: string): string {
+  if (isNrcOrPassportColumn(header)) {
+    return 'e.g. 12/MaYaKa(N)123456 or MA123456';
+  }
   const key = header.trim().toLowerCase();
   switch (key) {
     case 'sr no':
@@ -72,8 +77,6 @@ function getFieldPlaceholder(header: string): string {
       return '09791234567';
     case 'name':
       return 'e.g. Aung Aung';
-    case 'nrc no':
-      return '12/MaYaKa(N)123456';
     case 'father name':
       return 'e.g. U Ba';
     case 'address':
@@ -91,9 +94,14 @@ function isMultilineColumn(header: string): boolean {
   return key === 'address' || key === 'remark1' || key === 'remark2';
 }
 
+function isFullWidthColumn(header: string): boolean {
+  const key = header.trim().toLowerCase();
+  return key === 'father name' || key === 'address';
+}
+
 function isMonoColumn(header: string): boolean {
   const key = header.trim().toLowerCase();
-  return key === 'sr no' || key === 'phone no' || key === 'nrc no';
+  return key === 'sr no' || key === 'phone no' || isNrcOrPassportColumn(header);
 }
 
 function findMatchingHeaderName(
@@ -342,14 +350,14 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
       summaryDetails = regularHeaders
         .filter((h) => (editingRecord.values[h] ?? '').trim() !== trimmedValues[h])
         .map((h) => ({
-          label: h,
+          label: getColumnDisplayLabel(h),
           value: `${(editingRecord.values[h] ?? '').trim() || '—'} → ${trimmedValues[h] || '—'}`,
         }));
     } else {
       summaryDetails = regularHeaders
         .filter((h) => trimmedValues[h] !== '')
         .map((h) => ({
-          label: h,
+          label: getColumnDisplayLabel(h),
           value: trimmedValues[h],
         }));
     }
@@ -400,7 +408,7 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-slate-900/40"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/45 p-4 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="record-form-title"
@@ -408,8 +416,8 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl bg-white h-full border-l border-slate-200 shadow-2xl flex flex-col">
-        {/* Drawer Header */}
+      <div className="w-full max-w-2xl max-h-[90vh] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
           <div>
             <h2
@@ -447,7 +455,7 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
                 <ul className="mt-2 space-y-1 pl-6 list-disc">
                   {errorEntries.map(([field, msg]) => (
                     <li key={field}>
-                      <span className="font-medium">{field}:</span> {msg}
+                      <span className="font-medium">{getColumnDisplayLabel(field)}:</span> {msg}
                     </li>
                   ))}
                 </ul>
@@ -476,7 +484,9 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
               {regularHeaders.map((header) => {
                 const required = isBaseRequiredColumn(header);
                 const multiline = isMultilineColumn(header);
+                const fullWidth = isFullWidthColumn(header);
                 const mono = isMonoColumn(header);
+                const displayLabel = getColumnDisplayLabel(header);
                 const fieldError =
                   touched[header] || hasSubmitted ? validation.errors[header] : undefined;
                 const fieldWarning =
@@ -486,18 +496,14 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
                 return (
                   <div
                     key={header}
-                    className={
-                      multiline || header.trim().toLowerCase() === 'nrc no'
-                        ? 'sm:col-span-2'
-                        : ''
-                    }
+                    className={fullWidth ? 'sm:col-span-2' : ''}
                   >
                     <div className="flex items-baseline justify-between gap-2 mb-1.5">
                       <label
                         htmlFor={fieldId}
                         className="text-xs font-semibold text-slate-800"
                       >
-                        {header}
+                        {displayLabel}
                         {required && (
                           <span className="text-red-600 ml-1" aria-hidden="true">
                             *

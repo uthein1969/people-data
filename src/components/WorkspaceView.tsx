@@ -35,6 +35,8 @@ import {
   ConfirmDialogState,
   DEFAULT_BASE_COLUMNS,
   DEFAULT_DATA_SHEET_TITLE,
+  getColumnDisplayLabel,
+  isNrcOrPassportColumn,
   PendingAttachmentsMap,
   RecentSpreadsheet,
   SheetRecord,
@@ -1389,7 +1391,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
     const nameHeader = headers.find((h) => h.trim().toLowerCase() === 'name');
     const phoneHeader = headers.find((h) => h.trim().toLowerCase() === 'phone no');
-    const nrcHeader = headers.find((h) => h.trim().toLowerCase() === 'nrc no');
+    const nrcHeader = headers.find((h) => isNrcOrPassportColumn(h));
     const srHeader = headers.find((h) => h.trim().toLowerCase() === 'sr no');
 
     const details: Array<{ label: string; value: string }> = [
@@ -1406,7 +1408,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       details.push({ label: phoneHeader, value: record.values[phoneHeader] });
     }
     if (nrcHeader && record.values[nrcHeader]) {
-      details.push({ label: nrcHeader, value: record.values[nrcHeader] });
+      details.push({
+        label: getColumnDisplayLabel(nrcHeader),
+        value: record.values[nrcHeader],
+      });
     }
 
     setConfirmDialog({
@@ -2311,7 +2316,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                         key={h}
                         className="flex items-center justify-between gap-2 py-1 text-xs text-slate-700"
                       >
-                        <span className="truncate">{h}</span>
+                        <span className="truncate">{getColumnDisplayLabel(h)}</span>
                         <span className="font-mono text-[11px] text-slate-400 shrink-0">
                           {String(i + 1).padStart(2, '0')}
                         </span>
@@ -2794,7 +2799,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                                     onChange={() => toggleColumnVisibility(h)}
                                     className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-700"
                                   />
-                                  <span className="truncate">{h}</span>
+                                  <span className="truncate">{getColumnDisplayLabel(h)}</span>
                                 </label>
                               );
                             })}
@@ -2834,7 +2839,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search by name, phone, NRC, father name, address..."
+                      placeholder="Search by name, phone, NRC/Passport, father name, address..."
                       className="w-full h-10 pl-10 pr-9 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-emerald-700 focus:outline-none"
                     />
                     {searchQuery && (
@@ -2859,7 +2864,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                       <option value="ALL">All Columns</option>
                       {headers.map((h) => (
                         <option key={h} value={h}>
-                          {h}
+                          {getColumnDisplayLabel(h)}
                         </option>
                       ))}
                     </select>

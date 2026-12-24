@@ -1,11 +1,11 @@
-import { SheetRecord, ValidationResult } from '../types';
+import { isNrcOrPassportColumn, SheetRecord, ValidationResult } from '../types';
 
 /** Normalizes phone numbers by removing spaces, dashes, and parentheses */
 export function normalizePhone(input: string): string {
   return input.replace(/[\s\-().]/g, '');
 }
 
-/** Normalizes NRC string for duplicate comparisons */
+/** Normalizes NRC or Passport string for duplicate comparisons */
 export function normalizeNrc(input: string): string {
   return input.replace(/\s+/g, '').toLowerCase();
 }
@@ -16,7 +16,6 @@ export function isBaseRequiredColumn(colName: string): boolean {
     'sr no',
     'phone no',
     'name',
-    'nrc no',
     'father name',
     'address',
   ].includes(key);
@@ -46,6 +45,15 @@ function isValidNrcNumber(raw: string): boolean {
   const nrcPattern =
     /^(1[0-4]|[1-9])\/[A-Za-z]{2,12}\((N|C|AC|NC|V|M|E|P|TH)\)\d{6}$/i;
   return nrcPattern.test(normalized);
+}
+
+/**
+ * Validates standard Passport number format (5-20 alphanumeric characters, optional hyphens).
+ * Examples: MA123456, M1234567, P12345678
+ */
+function isValidPassportNumber(raw: string): boolean {
+  const normalized = raw.trim().replace(/\s+/g, '');
+  return /^[A-Za-z0-9][A-Za-z0-9\-]{4,19}$/.test(normalized) && /\d/.test(normalized);
 }
 
 /**
@@ -110,18 +118,19 @@ export function validateRecord(
       continue;
     }
 
-    if (key === 'nrc no') {
-      if (!rawVal) {
-        errors[header] = 'NRC No is required.';
-      } else if (!isValidNrcNumber(rawVal)) {
-        errors[header] = 'Invalid NRC format (e.g. 12/MaYaKa(N)123456).';
-      } else {
-        const normNrc = normalizeNrc(rawVal);
-        const dupNrc = otherRecords.find(
-          (r) => normalizeNrc(r.values[header] ?? '') === normNrc
-        );
-        if (dupNrc) {
-          errors[header] = `Duplicate NRC No found on Row ${dupNrc.rowIndex}.`;
+    if (isNrcOrPassportColumn(header)) {
+      if (rawVal) {
+        if (!isValidNrcNumber(rawVal) && !isValidPassportNumber(rawVal)) {
+          errors[header] =
+            'Enter a valid NRC (e.g. 12/MaYaKa(N)123456) or Passport No (e.g. MA123456).';
+        } else {
+          const normId = normalizeNrc(rawVal);
+          const dupId = otherRecords.find(
+            (r) => normalizeNrc(r.values[header] ?? '') === normId
+          );
+          if (dupId) {
+            errors[header] = `Duplicate NRC No / Passport found on Row ${dupId.rowIndex}.`;
+          }
         }
       }
       continue;

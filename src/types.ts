@@ -26,7 +26,7 @@ export const DEFAULT_BASE_COLUMNS: readonly string[] = [
   'Sr No',
   'Phone No',
   'Name',
-  'NRC No',
+  'NRC No / Passport',
   'Father Name',
   'Address',
   'Remark1',
@@ -35,6 +35,18 @@ export const DEFAULT_BASE_COLUMNS: readonly string[] = [
   'NRC Back',
   'Passport',
 ] as const;
+
+export function isNrcOrPassportColumn(header: string): boolean {
+  const key = header.trim().toLowerCase();
+  return key === 'nrc no' || key === 'nrc no / passport' || key === 'nrc/passport';
+}
+
+export function getColumnDisplayLabel(header: string): string {
+  if (isNrcOrPassportColumn(header)) {
+    return 'NRC No / Passport';
+  }
+  return header;
+}
 
 export const USER_ACCOUNTS_HEADERS: readonly string[] = [
   'User ID',

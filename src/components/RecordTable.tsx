@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import {
   AttachmentColumnKey,
+  getColumnDisplayLabel,
+  isNrcOrPassportColumn,
   RolePermissions,
   SheetRecord,
   SortState,
@@ -52,7 +54,7 @@ interface RecordTableProps {
 
 function isMonoColumn(header: string): boolean {
   const key = header.trim().toLowerCase();
-  return key === 'sr no' || key === 'phone no' || key === 'nrc no';
+  return key === 'sr no' || key === 'phone no' || isNrcOrPassportColumn(header);
 }
 
 function isNumericRightAligned(header: string): boolean {
@@ -247,7 +249,7 @@ export const RecordTable: React.FC<RecordTableProps> = ({
                         rightAlign ? 'flex-row-reverse' : ''
                       }`}
                     >
-                      <span>{header}</span>
+                      <span>{getColumnDisplayLabel(header)}</span>
                       {isSorted ? (
                         sort.direction === 'asc' ? (
                           <ArrowUp className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
