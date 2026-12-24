@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Image as ImageIcon,
   Mail,
   Pencil,
   RefreshCw,
@@ -75,6 +76,7 @@ interface UserManagementViewProps {
     },
     onComplete: () => void
   ) => void;
+  onRequestSyncPhotoAccess: () => void;
 }
 
 const ROLE_ORDER: UserRole[] = ['viewer', 'editor', 'admin'];
@@ -93,6 +95,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   onRequestUpdateUser,
   onRequestDeleteUser,
   onRequestShareUserSheet,
+  onRequestSyncPhotoAccess,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
@@ -305,6 +308,19 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             />
             <span>Refresh</span>
           </button>
+
+          {hasSystemSheets && (
+            <button
+              type="button"
+              onClick={onRequestSyncPhotoAccess}
+              disabled={isLoading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              title="Share People_Data Drive folder and all attached NRC/Passport photos with active users"
+            >
+              <ImageIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Sync Photo Access</span>
+            </button>
+          )}
 
           {hasSystemSheets && (
             <button

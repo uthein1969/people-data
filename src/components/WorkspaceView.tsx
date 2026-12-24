@@ -88,10 +88,12 @@ import {
 import {
   DriveFileError,
   ensureAttachmentsFolder,
+  extractDriveFileId,
   findPeopleDataSpreadsheetId,
   isHttpUrl,
   matchAttachmentColumnKey,
   shareAttachmentsFolderIfExists,
+  syncAllAttachmentsPermissions,
   uploadRecordAttachment,
 } from '../lib/driveFilesApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -1307,6 +1309,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             const recordSrNo = srHeader ? finalValues[srHeader] : '';
             const recordName = nameHeader ? finalValues[nameHeader] : '';
 
+            const activeShareRecipients = appUsers
+              .filter((u) => u.status === 'active' && u.email.trim())
+              .map((u) => ({ email: u.email.trim(), role: u.role }));
+
             for (const docType of uploadsToRun) {
               const file = pendingAttachments[docType]?.file;
               if (!file) continue;
@@ -1318,6 +1324,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 file,
                 recordSrNo,
                 recordName,
+                shareRecipients: activeShareRecipients,
               });
               const targetCol =
                 workingHeaders.find(
@@ -1615,6 +1622,18 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   // --- Confirmed User_Accounts Sheet Mutations (Admin Only) ---
 
+  const collectAttachedDriveFileIds = useCallback((): string[] => {
+    const fileIds = new Set<string>();
+    const attachmentHeaders = headers.filter((h) => Boolean(matchAttachmentColumnKey(h)));
+    records.forEach((rec) => {
+      attachmentHeaders.forEach((h) => {
+        const fileId = extractDriveFileId(rec.values[h] ?? '');
+        if (fileId) fileIds.add(fileId);
+      });
+    });
+    return Array.from(fileIds);
+  }, [headers, records]);
+
   const executeShareSheetAndSendGmail = useCallback(
     async (params: {
       targetUser: AppUser;
@@ -1635,13 +1654,14 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         params.targetUser.role
       );
 
-      // Also share the attachments folder (if created) so shared users can view NRC/Passport photos
+      // Also share the People_Data Drive folder and all existing attached NRC/Passport files
       await shareAttachmentsFolderIfExists(
         googleToken,
         spreadsheet.spreadsheetId,
         spreadsheet.title,
         params.recipientEmail,
-        params.targetUser.role
+        params.targetUser.role,
+        collectAttachedDriveFileIds()
       );
 
       await sendShareInviteEmail(googleToken, {
@@ -1664,8 +1684,84 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         `Shared "${spreadsheet.title}" as ${driveRoleLabel} in Google Drive and emailed direct link (${appShareUrl}) via Gmail.`
       );
     },
-    [spreadsheet, googleToken, auditSheetTab?.title, appendConfirmedAuditToSheet]
+    [
+      spreadsheet,
+      googleToken,
+      auditSheetTab?.title,
+      appendConfirmedAuditToSheet,
+      collectAttachedDriveFileIds,
+    ]
   );
+
+  const handleRequestSyncPhotoAccess = useCallback(() => {
+    if (!permissions.canManageUsers || !spreadsheet || !googleToken) return;
+
+    const activeEmailUsers = appUsers
+      .filter((u) => u.status === 'active' && u.email.trim())
+      .map((u) => ({ email: u.email.trim(), role: u.role }));
+    const existingFileIds = collectAttachedDriveFileIds();
+
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Sync Google Drive photo access for all active users?',
+      description: `Shares the "People_Data" Drive folder and ${existingFileIds.length} attached NRC/Passport photo file(s) with all active User_Accounts emails and spreadsheet collaborators so View & Edit Users can preview existing photos.`,
+      details: [
+        { label: 'Spreadsheet', value: spreadsheet.title },
+        { label: 'Drive Folder', value: 'People_Data' },
+        { label: 'Attached Files Found', value: String(existingFileIds.length) },
+        {
+          label: 'Active User Emails',
+          value:
+            activeEmailUsers.length > 0
+              ? activeEmailUsers.map((u) => u.email).join(', ')
+              : 'Spreadsheet collaborators only',
+        },
+      ],
+      confirmLabel: 'Sync Photo Access',
+      cancelLabel: 'Cancel',
+      variant: 'primary',
+      onConfirm: async () => {
+        try {
+          const result = await syncAllAttachmentsPermissions(googleToken, {
+            spreadsheetId: spreadsheet.spreadsheetId,
+            spreadsheetTitle: spreadsheet.title,
+            recipients: activeEmailUsers,
+            existingFileIds,
+          });
+          await appendConfirmedAuditToSheet(
+            spreadsheet.spreadsheetId,
+            auditSheetTab?.title ?? null,
+            'USER',
+            'PHOTO_ACCESS_SYNCED',
+            `${spreadsheet.title} / People_Data`,
+            `Synced Drive permissions across ${result.sharedTargets} folder/file target(s) for ${result.recipientsCount} user email(s).`
+          );
+          if (result.sharedTargets === 0) {
+            showToast(
+              'No People_Data folder or attached photo files found to share yet.',
+              'error'
+            );
+          } else {
+            showToast(
+              `Synced Drive photo access across ${result.sharedTargets} folder/file(s) for ${result.recipientsCount} user(s).`
+            );
+          }
+        } catch (err) {
+          handleApiError(err, 'sheet');
+        }
+      },
+    });
+  }, [
+    permissions.canManageUsers,
+    spreadsheet,
+    googleToken,
+    appUsers,
+    collectAttachedDriveFileIds,
+    appendConfirmedAuditToSheet,
+    auditSheetTab?.title,
+    showToast,
+    handleApiError,
+  ]);
 
   const handleRequestShareUserSheet = (
     input: {
@@ -2675,6 +2771,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onRequestUpdateUser={handleRequestUpdateUser}
               onRequestDeleteUser={handleRequestDeleteUser}
               onRequestShareUserSheet={handleRequestShareUserSheet}
+              onRequestSyncPhotoAccess={handleRequestSyncPhotoAccess}
             />
           ) : section === 'audit' && activeUser.role !== 'viewer' ? (
             <AuditLogView

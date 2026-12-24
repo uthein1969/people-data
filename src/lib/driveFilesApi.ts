@@ -171,15 +171,39 @@ export async function findAttachmentsFolder(
   return null;
 }
 
-/**
- * Mirrors user permissions from the People_Data spreadsheet onto the "People_Data" Drive folder
- * so View Users & Edit Users who have access to People_Data can also view attached NRC/Passport photos.
- */
-async function syncSpreadsheetPermissionsToFolder(
+async function grantDrivePermission(
   accessToken: string,
-  spreadsheetId: string,
-  folderId: string
-): Promise<void> {
+  fileId: string,
+  emailAddress: string,
+  role: 'reader' | 'writer'
+): Promise<boolean> {
+  const cleanEmail = emailAddress.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return false;
+
+  const res = await fetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(
+      fileId
+    )}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        type: 'user',
+        role,
+        emailAddress: cleanEmail,
+      }),
+    }
+  );
+  return res.ok;
+}
+
+async function getSpreadsheetSharedRecipients(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<Array<{ email: string; role: 'reader' | 'writer' }>> {
   try {
     const permRes = await fetch(
       `${DRIVE_API_BASE}/files/${encodeURIComponent(
@@ -189,7 +213,7 @@ async function syncSpreadsheetPermissionsToFolder(
         headers: { Authorization: `Bearer ${accessToken}` },
       }
     );
-    if (!permRes.ok) return;
+    if (!permRes.ok) return [];
 
     const data = (await permRes.json()) as {
       permissions?: Array<{
@@ -199,32 +223,65 @@ async function syncSpreadsheetPermissionsToFolder(
       }>;
     };
 
-    const userPerms = (data.permissions || []).filter(
-      (p) =>
-        p.type === 'user' &&
-        p.emailAddress &&
-        p.role &&
-        p.role !== 'owner'
+    return (data.permissions || [])
+      .filter(
+        (p) =>
+          p.type === 'user' &&
+          p.emailAddress &&
+          p.role &&
+          p.role !== 'owner'
+      )
+      .map((p) => ({
+        email: p.emailAddress!.trim().toLowerCase(),
+        role: p.role === 'writer' ? ('writer' as const) : ('reader' as const),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function mergeRecipients(
+  ...lists: Array<Array<{ email: string; role: 'reader' | 'writer' }> | undefined>
+): Array<{ email: string; role: 'reader' | 'writer' }> {
+  const byEmail = new Map<string, 'reader' | 'writer'>();
+  lists.forEach((list) => {
+    (list || []).forEach(({ email, role }) => {
+      const clean = email.trim().toLowerCase();
+      if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return;
+      const existing = byEmail.get(clean);
+      if (!existing || role === 'writer') {
+        byEmail.set(clean, role);
+      }
+    });
+  });
+  return Array.from(byEmail.entries()).map(([email, role]) => ({ email, role }));
+}
+
+/**
+ * Mirrors user permissions from the People_Data spreadsheet onto a Drive folder or file
+ * so View Users & Edit Users who have access to People_Data can also view attached NRC/Passport photos.
+ */
+async function syncSpreadsheetPermissionsToFolder(
+  accessToken: string,
+  spreadsheetId: string,
+  targetFileOrFolderId: string,
+  extraRecipients?: Array<{ email: string; role: 'reader' | 'writer' }>
+): Promise<void> {
+  try {
+    const sheetRecipients = await getSpreadsheetSharedRecipients(
+      accessToken,
+      spreadsheetId
     );
+    const merged = mergeRecipients(sheetRecipients, extraRecipients);
+    if (merged.length === 0) return;
 
     await Promise.allSettled(
-      userPerms.map((p) =>
-        fetch(
-          `${DRIVE_API_BASE}/files/${encodeURIComponent(
-            folderId
-          )}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              type: 'user',
-              role: p.role === 'writer' ? 'writer' : 'reader',
-              emailAddress: p.emailAddress,
-            }),
-          }
+      merged.map((recipient) =>
+        grantDrivePermission(
+          accessToken,
+          targetFileOrFolderId,
+          recipient.email,
+          recipient.role
         )
       )
     );
@@ -288,44 +345,93 @@ export async function ensureAttachmentsFolder(
 }
 
 /**
- * Shares the attachments folder (if it exists) with a user whenever People_Data is shared.
+ * Shares the "People_Data" Drive folder and any existing attached Drive files
+ * with a user whenever People_Data is shared.
  */
 export async function shareAttachmentsFolderIfExists(
   accessToken: string,
   spreadsheetId: string,
   spreadsheetTitle: string,
   recipientEmail: string,
-  appRole: UserRole
+  appRole: UserRole,
+  existingFileIds: string[] = []
 ): Promise<void> {
+  const driveRole = getDriveRoleForAppRole(appRole);
+  const targets = new Set<string>(existingFileIds.filter(Boolean));
+
   try {
     const folderId = await findAttachmentsFolder(
       accessToken,
       spreadsheetId,
       spreadsheetTitle
     );
-    if (!folderId) return;
-
-    const driveRole = getDriveRoleForAppRole(appRole);
-    await fetch(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(
-        folderId
-      )}/permissions?sendNotificationEmail=false&supportsAllDrives=true`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          type: 'user',
-          role: driveRole,
-          emailAddress: recipientEmail.trim().toLowerCase(),
-        }),
-      }
-    );
+    if (folderId) {
+      targets.add(folderId);
+    }
   } catch {
-    // Non-fatal if attachments folder has not been created yet or cannot be shared
+    // Ignore folder lookup failure and still attempt sharing known file IDs
   }
+
+  if (targets.size === 0) return;
+
+  await Promise.allSettled(
+    Array.from(targets).map((id) =>
+      grantDrivePermission(accessToken, id, recipientEmail, driveRole)
+    )
+  );
+}
+
+/**
+ * Bulk-syncs Google Drive viewer/editor permissions on the "People_Data" folder
+ * and all existing attached NRC/Passport files for every active user email.
+ */
+export async function syncAllAttachmentsPermissions(
+  accessToken: string,
+  params: {
+    spreadsheetId: string;
+    spreadsheetTitle: string;
+    recipients: Array<{ email: string; role: UserRole }>;
+    existingFileIds: string[];
+  }
+): Promise<{ sharedTargets: number; recipientsCount: number }> {
+  const normalizedRecipients = mergeRecipients(
+    await getSpreadsheetSharedRecipients(accessToken, params.spreadsheetId),
+    params.recipients.map((r) => ({
+      email: r.email,
+      role: getDriveRoleForAppRole(r.role),
+    }))
+  );
+
+  const targets = new Set<string>(params.existingFileIds.filter(Boolean));
+  try {
+    const folderId = await findAttachmentsFolder(
+      accessToken,
+      params.spreadsheetId,
+      params.spreadsheetTitle
+    );
+    if (folderId) targets.add(folderId);
+  } catch {
+    // Non-fatal
+  }
+
+  if (targets.size === 0 || normalizedRecipients.length === 0) {
+    return { sharedTargets: 0, recipientsCount: normalizedRecipients.length };
+  }
+
+  const tasks: Array<Promise<boolean>> = [];
+  targets.forEach((fileId) => {
+    normalizedRecipients.forEach((recipient) => {
+      tasks.push(
+        grantDrivePermission(accessToken, fileId, recipient.email, recipient.role)
+      );
+    });
+  });
+
+  await Promise.allSettled(tasks);
+  return {
+    sharedTargets: targets.size,
+    recipientsCount: normalizedRecipients.length,
+  };
 }
 
 function sanitizeFileSegment(raw: string): string {
@@ -367,6 +473,7 @@ export async function uploadRecordAttachment(
     file: File;
     recordSrNo?: string;
     recordName?: string;
+    shareRecipients?: Array<{ email: string; role: UserRole }>;
   }
 ): Promise<UploadedDriveAttachment> {
   const folderId =
@@ -434,6 +541,18 @@ export async function uploadRecordAttachment(
     name: string;
     webViewLink?: string;
   };
+
+  // Ensure every People_Data & User_Accounts member has direct Drive permission on this uploaded photo
+  const extraRecipients = (params.shareRecipients || []).map((r) => ({
+    email: r.email,
+    role: getDriveRoleForAppRole(r.role),
+  }));
+  await syncSpreadsheetPermissionsToFolder(
+    accessToken,
+    params.spreadsheetId,
+    data.id,
+    extraRecipients
+  );
 
   const webViewLink =
     data.webViewLink || `https://drive.google.com/file/d/${data.id}/view`;

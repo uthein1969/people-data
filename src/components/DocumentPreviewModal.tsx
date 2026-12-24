@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { ATTACHMENT_COLUMNS, AttachmentColumnKey } from '../types';
 import {
+  DriveFileError,
   DrivePreviewBlob,
   extractDriveFileId,
   fetchDriveFilePreview,
@@ -97,6 +98,15 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       })
       .catch((err) => {
         if (cancelled) return;
+        if (
+          err instanceof DriveFileError &&
+          (err.code === 'NOT_FOUND' || err.code === 'PERMISSION')
+        ) {
+          setErrorMsg(
+            "This document has not been shared with your Google account yet. Ask an Admin User (the file owner) to open Users & Rights and click 'Sync Photo Access' or share the 'People_Data' folder in Google Drive."
+          );
+          return;
+        }
         setErrorMsg(
           err instanceof Error
             ? err.message
