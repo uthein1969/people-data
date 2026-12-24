@@ -3,6 +3,25 @@ export const DEFAULT_DATA_SHEET_TITLE = 'Records';
 export const USER_ACCOUNTS_SHEET_TITLE = 'User_Accounts';
 export const AUDIT_LOGS_SHEET_TITLE = 'Audit_Logs';
 
+export const ATTACHMENT_COLUMNS = [
+  'NRC Front',
+  'NRC Back',
+  'Passport',
+] as const;
+
+export type AttachmentColumnKey = (typeof ATTACHMENT_COLUMNS)[number];
+
+export interface PendingAttachmentChange {
+  /** New file selected for upload to Google Drive */
+  file?: File;
+  /** True if the user explicitly removed an existing saved attachment */
+  removed?: boolean;
+}
+
+export type PendingAttachmentsMap = Partial<
+  Record<AttachmentColumnKey, PendingAttachmentChange>
+>;
+
 export const DEFAULT_BASE_COLUMNS: readonly string[] = [
   'Sr No',
   'Phone No',
@@ -12,6 +31,9 @@ export const DEFAULT_BASE_COLUMNS: readonly string[] = [
   'Address',
   'Remark1',
   'Remark2',
+  'NRC Front',
+  'NRC Back',
+  'Passport',
 ] as const;
 
 export const USER_ACCOUNTS_HEADERS: readonly string[] = [

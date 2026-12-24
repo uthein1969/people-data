@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import {
   AppUser,
+  ATTACHMENT_COLUMNS,
+  AttachmentColumnKey,
   AUDIT_LOGS_SHEET_TITLE,
   AuditCategory,
   AuditLogEntry,
@@ -33,6 +35,7 @@ import {
   ConfirmDialogState,
   DEFAULT_BASE_COLUMNS,
   DEFAULT_DATA_SHEET_TITLE,
+  PendingAttachmentsMap,
   RecentSpreadsheet,
   SheetRecord,
   SheetTabInfo,
@@ -79,6 +82,14 @@ import {
   ShareApiError,
   shareSpreadsheetWithEmail,
 } from '../lib/shareApi';
+import {
+  DriveFileError,
+  ensureAttachmentsFolder,
+  isHttpUrl,
+  matchAttachmentColumnKey,
+  shareAttachmentsFolderIfExists,
+  uploadRecordAttachment,
+} from '../lib/driveFilesApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { SpreadsheetConnectView } from './SpreadsheetConnectView';
 import { RecordTable } from './RecordTable';
@@ -88,6 +99,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { UserManagementView } from './UserManagementView';
 import { AuditLogView } from './AuditLogView';
 import { UserLoginModal } from './UserLoginModal';
+import { DocumentPreviewModal, PreviewDocumentItem } from './DocumentPreviewModal';
 
 const RECENT_SHEETS_STORAGE_KEY = 'sheetledger_recent_sheets_v1';
 
@@ -185,6 +197,17 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     record: SheetRecord | null;
   }>({ isOpen: false, mode: 'add', record: null });
   const [addColumnOpen, setAddColumnOpen] = useState(false);
+  const [docPreview, setDocPreview] = useState<{
+    isOpen: boolean;
+    recordLabel: string;
+    documents: PreviewDocumentItem[];
+    initialDocType: AttachmentColumnKey;
+  }>({
+    isOpen: false,
+    recordLabel: '',
+    documents: [],
+    initialDocType: 'NRC Front',
+  });
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -432,6 +455,15 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   const handleApiError = useCallback(
     (err: unknown, context: 'connect' | 'sheet' = 'sheet') => {
+      if (err instanceof DriveFileError) {
+        if (err.code === 'AUTH') {
+          onGoogleSessionExpired();
+          return;
+        }
+        if (context === 'connect') setConnectError(err.message);
+        else setSheetError(err.message);
+        return;
+      }
       if (err instanceof SheetsApiError) {
         if (err.code === 'AUTH') {
           onGoogleSessionExpired();
@@ -717,7 +749,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         description: `Creates a new Google Spreadsheet with 3 tabs: ${DEFAULT_DATA_SHEET_TITLE}, ${USER_ACCOUNTS_SHEET_TITLE} (initialized with your Admin account @${activeUser.username}), and ${AUDIT_LOGS_SHEET_TITLE}.`,
         details: [
           { label: 'Spreadsheet Title', value: title },
-          { label: 'Data Sheet', value: `${DEFAULT_DATA_SHEET_TITLE} (8 base columns)` },
+          {
+            label: 'Data Sheet',
+            value: `${DEFAULT_DATA_SHEET_TITLE} (${DEFAULT_BASE_COLUMNS.length} base columns incl. NRC & Passport)`,
+          },
           { label: 'Users Sheet', value: `${USER_ACCOUNTS_SHEET_TITLE} (@${activeUser.username})` },
           { label: 'Audit Sheet', value: AUDIT_LOGS_SHEET_TITLE },
         ],
@@ -1043,8 +1078,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
     setConfirmDialog({
       isOpen: true,
-      title: 'Initialize 8 base columns in Row 1?',
-      description: `Writes Sr No through Remark2 into Row 1 and records this action in ${AUDIT_LOGS_SHEET_TITLE}.`,
+      title: `Initialize ${DEFAULT_BASE_COLUMNS.length} base columns in Row 1?`,
+      description: `Writes Sr No through Remark2 plus NRC Front, NRC Back, and Passport into Row 1 and records this action in ${AUDIT_LOGS_SHEET_TITLE}.`,
       details: [
         { label: 'Spreadsheet', value: spreadsheet.title },
         { label: 'Sheet Tab', value: activeSheet.title },
@@ -1070,7 +1105,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             `${spreadsheet.title} / ${activeSheet.title}`,
             `Initialized base columns: ${DEFAULT_BASE_COLUMNS.join(', ')}.`
           );
-          showToast('Base 8 columns initialized in Row 1.');
+          showToast('Base columns initialized in Row 1.');
           await loadTabRecords(spreadsheet.spreadsheetId, activeSheet);
         } catch (err) {
           pushLocalPendingAudit(
@@ -1086,9 +1121,45 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     });
   };
 
+  const handleViewDocument = useCallback(
+    (record: SheetRecord, initialDocType: AttachmentColumnKey) => {
+      const documents: PreviewDocumentItem[] = [];
+      headers.forEach((h) => {
+        const docType = matchAttachmentColumnKey(h);
+        if (!docType) return;
+        const val = (record.values[h] ?? '').trim();
+        if (val && isHttpUrl(val)) {
+          documents.push({ docType, url: val });
+        }
+      });
+      if (documents.length === 0) return;
+
+      const nameHeader = headers.find((h) => h.trim().toLowerCase() === 'name');
+      const srHeader = headers.find((h) => h.trim().toLowerCase() === 'sr no');
+      const nameVal = nameHeader ? (record.values[nameHeader] ?? '').trim() : '';
+      const srVal = srHeader ? (record.values[srHeader] ?? '').trim() : '';
+      const recordLabel = nameVal
+        ? srVal
+          ? `${nameVal} (Sr #${srVal})`
+          : nameVal
+        : srVal
+        ? `Sr #${srVal}`
+        : `Row ${record.rowIndex}`;
+
+      setDocPreview({
+        isOpen: true,
+        recordLabel,
+        documents,
+        initialDocType,
+      });
+    },
+    [headers]
+  );
+
   const handleRequestSaveRecord = (
     values: Record<string, string>,
-    summaryDetails: Array<{ label: string; value: string }>
+    summaryDetails: Array<{ label: string; value: string }>,
+    pendingAttachments: PendingAttachmentsMap = {}
   ) => {
     if (!spreadsheet || !activeSheet || !googleToken) return;
     const isEdit = recordModal.mode === 'edit' && recordModal.record != null;
@@ -1106,34 +1177,150 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       return;
     }
 
+    const uploadsToRun = ATTACHMENT_COLUMNS.filter((docType) =>
+      Boolean(pendingAttachments[docType]?.file)
+    );
+    const missingAttachmentCols =
+      uploadsToRun.length > 0
+        ? ATTACHMENT_COLUMNS.filter(
+            (docType) =>
+              !headers.some((h) => h.trim().toLowerCase() === docType.toLowerCase())
+          )
+        : [];
+
+    const confirmDetails = [
+      { label: 'Sheet Tab', value: `${spreadsheet.title} / ${activeSheet.title}` },
+      ...(isEdit && targetRow ? [{ label: 'Row', value: String(targetRow) }] : []),
+      ...(missingAttachmentCols.length > 0
+        ? [
+            {
+              label: 'New Sheet Columns',
+              value: missingAttachmentCols.join(', '),
+            },
+          ]
+        : []),
+      ...summaryDetails,
+    ];
+
     setConfirmDialog({
       isOpen: true,
       title: isEdit ? 'Update existing row in Google Sheets?' : 'Add new record to Google Sheets?',
-      description: isEdit
-        ? `Overwrites Row ${targetRow} in "${activeSheet.title}" and logs this edit in ${AUDIT_LOGS_SHEET_TITLE}.`
-        : `Appends a new row to "${activeSheet.title}" and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`,
-      details: [
-        { label: 'Sheet Tab', value: `${spreadsheet.title} / ${activeSheet.title}` },
-        ...(isEdit && targetRow ? [{ label: 'Row', value: String(targetRow) }] : []),
-        ...summaryDetails,
-      ],
-      confirmLabel: isEdit ? 'Save Changes' : 'Add to Sheet',
+      description:
+        uploadsToRun.length > 0
+          ? isEdit
+            ? `Uploads ${uploadsToRun.length} document file(s) to Google Drive, updates Row ${targetRow} in "${activeSheet.title}", and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`
+            : `Uploads ${uploadsToRun.length} document file(s) to Google Drive, appends a new row to "${activeSheet.title}", and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`
+          : isEdit
+          ? `Overwrites Row ${targetRow} in "${activeSheet.title}" and logs this edit in ${AUDIT_LOGS_SHEET_TITLE}.`
+          : `Appends a new row to "${activeSheet.title}" and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`,
+      details: confirmDetails,
+      confirmLabel:
+        uploadsToRun.length > 0
+          ? isEdit
+            ? 'Upload & Save Changes'
+            : 'Upload & Add to Sheet'
+          : isEdit
+          ? 'Save Changes'
+          : 'Add to Sheet',
       cancelLabel: 'Cancel',
       variant: 'primary',
       onConfirm: async () => {
         const changeText = summaryDetails
-          .slice(0, 6)
+          .slice(0, 8)
           .map((d) => `${d.label}: ${d.value}`)
           .join(' | ');
         try {
+          let workingHeaders = [...headers];
+          let currentGridCols = activeSheet.columnCount;
+
+          // Auto-add NRC Front, NRC Back, and Passport columns if missing on an existing 8-column sheet
+          if (missingAttachmentCols.length > 0) {
+            for (const colName of missingAttachmentCols) {
+              await addColumn(
+                googleToken,
+                spreadsheet.spreadsheetId,
+                activeSheet.title,
+                activeSheet.sheetId,
+                workingHeaders.length,
+                currentGridCols,
+                colName
+              );
+              workingHeaders.push(colName);
+              if (workingHeaders.length > currentGridCols) {
+                currentGridCols += 5;
+              }
+            }
+            const refreshedMeta = await getSpreadsheetMetadata(
+              googleToken,
+              spreadsheet.spreadsheetId
+            );
+            setSpreadsheet(refreshedMeta);
+            const refreshedTab = refreshedMeta.sheets.find(
+              (s) => s.sheetId === activeSheet.sheetId
+            );
+            if (refreshedTab) {
+              setActiveSheet(refreshedTab);
+            }
+          }
+
+          const finalValues: Record<string, string> = { ...values };
+
+          // Upload any newly attached NRC Front / NRC Back / Passport files to Google Drive
+          if (uploadsToRun.length > 0) {
+            const folderId = await ensureAttachmentsFolder(
+              googleToken,
+              spreadsheet.spreadsheetId,
+              spreadsheet.title
+            );
+            const srHeader = workingHeaders.find(
+              (h) => h.trim().toLowerCase() === 'sr no'
+            );
+            const nameHeader = workingHeaders.find(
+              (h) => h.trim().toLowerCase() === 'name'
+            );
+            const recordSrNo = srHeader ? finalValues[srHeader] : '';
+            const recordName = nameHeader ? finalValues[nameHeader] : '';
+
+            for (const docType of uploadsToRun) {
+              const file = pendingAttachments[docType]?.file;
+              if (!file) continue;
+              const uploaded = await uploadRecordAttachment(googleToken, {
+                spreadsheetId: spreadsheet.spreadsheetId,
+                spreadsheetTitle: spreadsheet.title,
+                folderId,
+                docType,
+                file,
+                recordSrNo,
+                recordName,
+              });
+              const targetCol =
+                workingHeaders.find(
+                  (h) => h.trim().toLowerCase() === docType.toLowerCase()
+                ) || docType;
+              finalValues[targetCol] = uploaded.webViewLink;
+            }
+          }
+
+          // Clear any explicitly removed attachments in Edit mode
+          ATTACHMENT_COLUMNS.forEach((docType) => {
+            if (pendingAttachments[docType]?.removed && !pendingAttachments[docType]?.file) {
+              const targetCol = workingHeaders.find(
+                (h) => h.trim().toLowerCase() === docType.toLowerCase()
+              );
+              if (targetCol) {
+                finalValues[targetCol] = '';
+              }
+            }
+          });
+
           if (isEdit && targetRow) {
             await updateRow(
               googleToken,
               spreadsheet.spreadsheetId,
               activeSheet.title,
               targetRow,
-              headers,
-              values
+              workingHeaders,
+              finalValues
             );
             await appendConfirmedAuditToSheet(
               spreadsheet.spreadsheetId,
@@ -1143,14 +1330,18 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               `${spreadsheet.title} / ${activeSheet.title} (Row ${targetRow})`,
               changeText || 'Updated record values.'
             );
-            showToast('Record updated and logged to Audit_Logs.');
+            showToast(
+              uploadsToRun.length > 0
+                ? 'Documents uploaded, record updated, and logged to Audit_Logs.'
+                : 'Record updated and logged to Audit_Logs.'
+            );
           } else {
             await appendRow(
               googleToken,
               spreadsheet.spreadsheetId,
               activeSheet.title,
-              headers,
-              values
+              workingHeaders,
+              finalValues
             );
             await appendConfirmedAuditToSheet(
               spreadsheet.spreadsheetId,
@@ -1160,7 +1351,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               `${spreadsheet.title} / ${activeSheet.title}`,
               changeText || 'Appended new record.'
             );
-            showToast('Record added and logged to Audit_Logs.');
+            showToast(
+              uploadsToRun.length > 0
+                ? 'Documents uploaded, record added, and logged to Audit_Logs.'
+                : 'Record added and logged to Audit_Logs.'
+            );
           }
           setRecordModal({ isOpen: false, mode: 'add', record: null });
           await loadTabRecords(spreadsheet.spreadsheetId, activeSheet);
@@ -1169,7 +1364,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             'RECORD',
             isEdit ? 'RECORD_EDIT_FAILED' : 'RECORD_ADD_FAILED',
             `${spreadsheet.title} / ${activeSheet.title}`,
-            err instanceof Error ? err.message : 'Google Sheets write error.',
+            err instanceof Error ? err.message : 'Google Sheets / Drive write error.',
             'FAILED'
           );
           handleApiError(err, 'sheet');
@@ -1407,6 +1602,15 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       await shareSpreadsheetWithEmail(
         googleToken,
         spreadsheet.spreadsheetId,
+        params.recipientEmail,
+        params.targetUser.role
+      );
+
+      // Also share the attachments folder (if created) so shared users can view NRC/Passport photos
+      await shareAttachmentsFolderIfExists(
+        googleToken,
+        spreadsheet.spreadsheetId,
+        spreadsheet.title,
         params.recipientEmail,
         params.targetUser.role
       );
@@ -2739,6 +2943,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                   setRecordModal({ isOpen: true, mode: 'edit', record: rec })
                 }
                 onDeleteRecord={handleRequestDeleteRecord}
+                onViewDocument={handleViewDocument}
                 onAddFirstRecord={() =>
                   setRecordModal({ isOpen: true, mode: 'add', record: null })
                 }
@@ -2763,8 +2968,24 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         headers={headers}
         records={records}
         editingRecord={recordModal.record}
+        googleToken={googleToken}
         onClose={() => setRecordModal({ isOpen: false, mode: 'add', record: null })}
         onRequestSave={handleRequestSaveRecord}
+      />
+
+      {/* Identity Document Preview Lightbox (NRC Front, NRC Back, Passport) */}
+      <DocumentPreviewModal
+        isOpen={docPreview.isOpen}
+        recordLabel={docPreview.recordLabel}
+        documents={docPreview.documents}
+        initialDocType={docPreview.initialDocType}
+        googleToken={googleToken}
+        onClose={() =>
+          setDocPreview((prev) => ({
+            ...prev,
+            isOpen: false,
+          }))
+        }
       />
 
       {/* Add Dynamic Column Modal */}

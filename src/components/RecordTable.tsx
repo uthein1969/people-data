@@ -7,13 +7,21 @@ import {
   ChevronLeft,
   ChevronRight,
   FileSpreadsheet,
+  Image as ImageIcon,
   Pencil,
   Plus,
   SearchX,
   TableProperties,
   Trash2,
 } from 'lucide-react';
-import { RolePermissions, SheetRecord, SortState, ValidationResult } from '../types';
+import {
+  AttachmentColumnKey,
+  RolePermissions,
+  SheetRecord,
+  SortState,
+  ValidationResult,
+} from '../types';
+import { isHttpUrl, matchAttachmentColumnKey } from '../lib/driveFilesApi';
 
 interface RecordTableProps {
   headers: string[];
@@ -34,6 +42,7 @@ interface RecordTableProps {
   onToggleSelectAllPage: (rowIndices: number[]) => void;
   onEditRecord: (record: SheetRecord) => void;
   onDeleteRecord: (record: SheetRecord) => void;
+  onViewDocument: (record: SheetRecord, docType: AttachmentColumnKey) => void;
   onAddFirstRecord: () => void;
   onInitializeHeaders: () => void;
   onClearSearch: () => void;
@@ -69,6 +78,7 @@ export const RecordTable: React.FC<RecordTableProps> = ({
   onToggleSelectAllPage,
   onEditRecord,
   onDeleteRecord,
+  onViewDocument,
   onAddFirstRecord,
   onInitializeHeaders,
   onClearSearch,
@@ -119,7 +129,7 @@ export const RecordTable: React.FC<RecordTableProps> = ({
         </h3>
         <p className="mt-1.5 text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
           {permissions.canAddColumn
-            ? 'This sheet tab is empty. Initialize the 8 base columns (Sr No through Remark2) into Row 1 to start managing data.'
+            ? 'This sheet tab is empty. Initialize the base columns (including NRC Front, NRC Back, and Passport) into Row 1 to start managing data.'
             : 'This sheet tab is empty. An Edit User or Admin User must initialize the header row first.'}
         </p>
         {permissions.canAddColumn && (
@@ -130,7 +140,7 @@ export const RecordTable: React.FC<RecordTableProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 transition-colors whitespace-nowrap"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Initialize 8 Base Columns</span>
+              <span>Initialize Base Columns</span>
             </button>
           </div>
         )}
@@ -298,6 +308,35 @@ export const RecordTable: React.FC<RecordTableProps> = ({
                     const rightAlign = isNumericRightAligned(header);
                     const fieldError = rowAudit?.errors[header];
                     const fieldWarning = rowAudit?.warnings[header];
+                    const attachmentDocType = matchAttachmentColumnKey(header);
+
+                    if (attachmentDocType) {
+                      const trimmedUrl = cellVal.trim();
+                      return (
+                        <td
+                          key={header}
+                          className="px-3.5 py-2.5 align-middle whitespace-nowrap text-left"
+                        >
+                          {trimmedUrl && isHttpUrl(trimmedUrl) ? (
+                            <button
+                              type="button"
+                              onClick={() => onViewDocument(record, attachmentDocType)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors whitespace-nowrap"
+                              title={`View ${attachmentDocType}`}
+                            >
+                              <ImageIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>View</span>
+                            </button>
+                          ) : trimmedUrl ? (
+                            <span className="text-xs text-slate-600 truncate max-w-[160px] inline-block">
+                              {trimmedUrl}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 select-none">—</span>
+                          )}
+                        </td>
+                      );
+                    }
 
                     return (
                       <td
