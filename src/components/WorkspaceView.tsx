@@ -88,6 +88,7 @@ import {
 import {
   DriveFileError,
   ensureAttachmentsFolder,
+  findPeopleDataSpreadsheetId,
   isHttpUrl,
   matchAttachmentColumnKey,
   shareAttachmentsFolderIfExists,
@@ -711,27 +712,47 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     ]
   );
 
-  // Automatically open default or shared People_Data spreadsheet straight into Main Form
+  // Automatically open default, recent, or shared People_Data spreadsheet straight into Records Form
   useEffect(() => {
     if (!googleToken || spreadsheet || skipAutoOpenRef.current) return;
-    const targetId = defaultSpreadsheetId || recentSheets[0]?.spreadsheetId || null;
-    if (!targetId) return;
+    const knownId = defaultSpreadsheetId || recentSheets[0]?.spreadsheetId || null;
 
-    const attemptKey = `${googleToken}:${targetId}`;
+    const attemptKey = `${googleToken}:${knownId || 'discover-people-data'}`;
     if (autoOpenAttemptedKeyRef.current === attemptKey) return;
     autoOpenAttemptedKeyRef.current = attemptKey;
 
     let cancelled = false;
     setIsAutoOpeningSheet(true);
-    handleConnectSpreadsheet(targetId).finally(() => {
+
+    (async () => {
+      let targetId = knownId;
+      if (!targetId) {
+        try {
+          targetId = await findPeopleDataSpreadsheetId(googleToken);
+        } catch (err) {
+          handleApiError(err, 'connect');
+          return;
+        }
+      }
+      if (!targetId || cancelled) return;
+      await handleConnectSpreadsheet(targetId);
+    })().finally(() => {
       if (!cancelled) {
         setIsAutoOpeningSheet(false);
       }
     });
+
     return () => {
       cancelled = true;
     };
-  }, [googleToken, spreadsheet, defaultSpreadsheetId, recentSheets, handleConnectSpreadsheet]);
+  }, [
+    googleToken,
+    spreadsheet,
+    defaultSpreadsheetId,
+    recentSheets,
+    handleConnectSpreadsheet,
+    handleApiError,
+  ]);
 
   const handleCreateSpreadsheet = useCallback(
     async (title: string) => {
@@ -2670,48 +2691,116 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onRequestClearLogs={handleRequestClearLogs}
             />
           ) : !googleToken || !googleUser ? (
-            <div className="max-w-2xl mx-auto px-4 sm:px-6 py-14">
-              <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
-                    <FileSpreadsheet className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Connect Google Sheets</span>
+            activeUser.role === 'viewer' ? (
+              <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono tabular-nums text-slate-700 font-medium">
+                      People_Data · Records
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-600">
+                      {ROLE_LABELS[activeUser.role]} (Read-Only)
+                    </span>
                   </div>
-                  <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-900">
-                    Connect Google to Open Main Form
-                  </h1>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    Signed in as <span className="font-semibold text-slate-900">{activeUser.fullName}</span> ({ROLE_LABELS[activeUser.role]}).{' '}
-                    {defaultSpreadsheetId
-                      ? 'Authorize your shared Google account once to open People_Data directly into the Main Form.'
-                      : `Authorize Google Sheets to open or create your People_Data spreadsheet (${USER_ACCOUNTS_SHEET_TITLE} & ${AUDIT_LOGS_SHEET_TITLE}).`}
-                  </p>
                 </div>
 
-                {googleAuthNotice && (
-                  <div
-                    role="alert"
-                    className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
-                  >
-                    <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>{googleAuthNotice}</span>
+                {/* Search bar preview in Records Form */}
+                <div className="flex flex-col md:flex-row items-stretch md:items-center gap-3 opacity-60 pointer-events-none select-none">
+                  <div className="relative flex-1 min-w-0">
+                    <Search
+                      className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      disabled
+                      placeholder="Search by name, phone, NRC/Passport, father name, address..."
+                      className="w-full h-10 pl-10 pr-4 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400"
+                    />
                   </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-4">
-                  <GoogleSignInButton
-                    onClick={onConnectGoogle}
-                    isLoading={isConnectingGoogle}
-                    label={defaultSpreadsheetId ? 'Connect Google & Open Form' : 'Connect with Google'}
-                    loadingLabel="Connecting to Google..."
-                  />
                 </div>
 
-                <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
-                  Google OAuth tokens are kept strictly in browser memory for this session. Every spreadsheet edit, share, or deletion requires your explicit confirmation.
+                {/* Records Form table shell with single-click Google load action */}
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto border-b border-slate-200 bg-slate-50">
+                    <div className="px-4 py-3 flex items-center gap-8 text-xs font-semibold text-slate-500 whitespace-nowrap">
+                      {DEFAULT_BASE_COLUMNS.slice(0, 8).map((col) => (
+                        <span key={col}>{getColumnDisplayLabel(col)}</span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="px-6 py-12 text-center space-y-4">
+                    <p className="font-display text-base font-semibold text-slate-900">
+                      Load Live Records from People_Data
+                    </p>
+                    <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+                      Signed in as <span className="font-semibold text-slate-900">{activeUser.fullName}</span>. Click below to authorize your shared Google account and display live records.
+                    </p>
+                    {googleAuthNotice && (
+                      <div
+                        role="alert"
+                        className="max-w-lg mx-auto flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 text-left"
+                      >
+                        <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{googleAuthNotice}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-center pt-1">
+                      <GoogleSignInButton
+                        onClick={onConnectGoogle}
+                        isLoading={isConnectingGoogle}
+                        label="Load People_Data Records"
+                        loadingLabel="Loading People_Data..."
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="max-w-2xl mx-auto px-4 sm:px-6 py-14">
+                <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700">
+                      <FileSpreadsheet className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Connect Google Sheets</span>
+                    </div>
+                    <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-slate-900">
+                      Connect Google to Open Main Form
+                    </h1>
+                    <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                      Signed in as <span className="font-semibold text-slate-900">{activeUser.fullName}</span> ({ROLE_LABELS[activeUser.role]}).{' '}
+                      {defaultSpreadsheetId
+                        ? 'Authorize your shared Google account once to open People_Data directly into the Main Form.'
+                        : `Authorize Google Sheets to open or create your People_Data spreadsheet (${USER_ACCOUNTS_SHEET_TITLE} & ${AUDIT_LOGS_SHEET_TITLE}).`}
+                    </p>
+                  </div>
+
+                  {googleAuthNotice && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+                    >
+                      <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{googleAuthNotice}</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <GoogleSignInButton
+                      onClick={onConnectGoogle}
+                      isLoading={isConnectingGoogle}
+                      label={defaultSpreadsheetId ? 'Connect Google & Open Form' : 'Connect with Google'}
+                      loadingLabel="Connecting to Google..."
+                    />
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 leading-relaxed">
+                    Google OAuth tokens are kept strictly in browser memory for this session. Every spreadsheet edit, share, or deletion requires your explicit confirmation.
+                  </div>
+                </div>
+              </div>
+            )
           ) : isAutoOpeningSheet && !spreadsheet ? (
             <div className="max-w-xl mx-auto px-4 sm:px-6 py-20 text-center space-y-3">
               <Loader2 className="h-7 w-7 animate-spin text-emerald-700 mx-auto" aria-hidden="true" />

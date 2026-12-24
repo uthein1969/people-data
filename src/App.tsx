@@ -14,6 +14,7 @@ import {
   getSpreadsheetMetadata,
   readUserAccountsSheet,
 } from './lib/sheetsApi';
+import { findPeopleDataSpreadsheetId } from './lib/driveFilesApi';
 import { ensureInitialLoginUsers, ROLE_LABELS, syncUsersCache } from './lib/users';
 import { createAuditEntry } from './lib/auditLog';
 import { LoginScreen } from './components/LoginScreen';
@@ -108,22 +109,59 @@ export default function App() {
     }
   }, []);
 
-  const handleAppLoginSuccess = useCallback((loggedInUser: AppUser) => {
-    setActiveAppUser(loggedInUser);
-    setLoginNotice(null);
-    const loginEntry = createAuditEntry({
-      actorUsername: loggedInUser.username,
-      actorName: loggedInUser.fullName,
-      actorRole: loggedInUser.role,
-      category: 'AUTH',
-      action: 'USER_LOGIN',
-      target: `@${loggedInUser.username}`,
-      details: `Signed in via login form as @${loggedInUser.username} (${ROLE_LABELS[loggedInUser.role]}).`,
-      status: 'SUCCESS',
-      syncedToSheet: false,
-    });
-    setPendingAuthLogs((prev) => [loginEntry, ...prev]);
-  }, []);
+  const handleConnectGoogle = useCallback(
+    async (
+      loginHint?: string
+    ): Promise<{
+      user: User;
+      accessToken: string;
+    } | null> => {
+      setIsConnectingGoogle(true);
+      setGoogleAuthNotice(null);
+      try {
+        const result = await googleSignIn(loginHint);
+        if (result) {
+          setGoogleUser(result.user);
+          setGoogleToken(result.accessToken);
+          return result;
+        }
+        return null;
+      } catch (err) {
+        console.error('Google Sign-In failed:', err);
+        setGoogleAuthNotice(formatGoogleAuthError(err));
+        return null;
+      } finally {
+        setIsConnectingGoogle(false);
+      }
+    },
+    []
+  );
+
+  const handleAppLoginSuccess = useCallback(
+    async (loggedInUser: AppUser) => {
+      // For View & Search Users (or when a People_Data sheet is already known),
+      // connect Google right during the Sign In gesture so the Records Form opens directly.
+      if (!googleToken && (loggedInUser.role === 'viewer' || defaultSpreadsheetId)) {
+        await handleConnectGoogle(loggedInUser.email || undefined);
+      }
+
+      setActiveAppUser(loggedInUser);
+      setLoginNotice(null);
+      const loginEntry = createAuditEntry({
+        actorUsername: loggedInUser.username,
+        actorName: loggedInUser.fullName,
+        actorRole: loggedInUser.role,
+        category: 'AUTH',
+        action: 'USER_LOGIN',
+        target: `@${loggedInUser.username}`,
+        details: `Signed in via login form as @${loggedInUser.username} (${ROLE_LABELS[loggedInUser.role]}).`,
+        status: 'SUCCESS',
+        syncedToSheet: false,
+      });
+      setPendingAuthLogs((prev) => [loginEntry, ...prev]);
+    },
+    [googleToken, defaultSpreadsheetId, handleConnectGoogle]
+  );
 
   const handleAppLoginFailure = useCallback((attemptedUserId: string, reason: string) => {
     const failEntry = createAuditEntry({
@@ -168,43 +206,29 @@ export default function App() {
     setPendingAuthLogs([]);
   }, []);
 
-  const handleConnectGoogle = useCallback(async (): Promise<{
-    user: User;
-    accessToken: string;
-  } | null> => {
-    setIsConnectingGoogle(true);
-    setGoogleAuthNotice(null);
-    try {
-      const result = await googleSignIn();
-      if (result) {
-        setGoogleUser(result.user);
-        setGoogleToken(result.accessToken);
-        return result;
-      }
-      return null;
-    } catch (err) {
-      console.error('Google Sign-In failed:', err);
-      setGoogleAuthNotice(formatGoogleAuthError(err));
-      return null;
-    } finally {
-      setIsConnectingGoogle(false);
-    }
-  }, []);
-
   const handleConnectGoogleAndSyncOnLogin = useCallback(async () => {
     const result = await handleConnectGoogle();
-    if (!result || !defaultSpreadsheetId) return;
+    if (!result) return;
 
     setIsSyncingDirectory(true);
     try {
-      const meta = await getSpreadsheetMetadata(result.accessToken, defaultSpreadsheetId);
+      let targetSheetId = defaultSpreadsheetId;
+      if (!targetSheetId) {
+        targetSheetId = await findPeopleDataSpreadsheetId(result.accessToken);
+        if (targetSheetId) {
+          handleSetDefaultSpreadsheetId(targetSheetId);
+        }
+      }
+      if (!targetSheetId) return;
+
+      const meta = await getSpreadsheetMetadata(result.accessToken, targetSheetId);
       const uTab = meta.sheets.find(
         (s) => s.title.toLowerCase() === USER_ACCOUNTS_SHEET_TITLE.toLowerCase()
       );
       if (uTab) {
         const sheetUsers = await readUserAccountsSheet(
           result.accessToken,
-          defaultSpreadsheetId,
+          targetSheetId,
           uTab.title
         );
         if (sheetUsers.length > 0) {
@@ -214,12 +238,17 @@ export default function App() {
     } catch (err) {
       console.error('Could not sync User_Accounts from shared spreadsheet:', err);
       setGoogleAuthNotice(
-        'Connected to Google, but could not access the shared spreadsheet. Verify your Google account has been shared on People_Data.'
+        'Connected to Google, but could not access People_Data. Verify your Google account has been shared on People_Data.'
       );
     } finally {
       setIsSyncingDirectory(false);
     }
-  }, [handleConnectGoogle, defaultSpreadsheetId, handleSetAppUsers]);
+  }, [
+    handleConnectGoogle,
+    defaultSpreadsheetId,
+    handleSetDefaultSpreadsheetId,
+    handleSetAppUsers,
+  ]);
 
   const handleDisconnectGoogle = useCallback(async () => {
     await logout();
@@ -279,7 +308,7 @@ export default function App() {
       isConnectingGoogle={isConnectingGoogle}
       googleAuthNotice={googleAuthNotice}
       onConnectGoogle={async () => {
-        await handleConnectGoogle();
+        await handleConnectGoogle(activeAppUser.email || undefined);
       }}
       onDisconnectGoogle={handleDisconnectGoogle}
       onGoogleSessionExpired={handleGoogleSessionExpired}

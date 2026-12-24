@@ -97,6 +97,38 @@ function escapeDriveQueryValue(val: string): string {
   return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+/**
+ * Finds the "People_Data" Google Spreadsheet in the user's Google Drive
+ * (including spreadsheets shared with the user by an Admin).
+ */
+export async function findPeopleDataSpreadsheetId(
+  accessToken: string,
+  spreadsheetTitle: string = ATTACHMENTS_FOLDER_NAME
+): Promise<string | null> {
+  const query = `mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and name='${escapeDriveQueryValue(
+    spreadsheetTitle
+  )}'`;
+
+  const res = await fetch(
+    `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
+      query
+    )}&orderBy=modifiedTime%20desc&fields=files(id,name)&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      throw await parseDriveError(res);
+    }
+    return null;
+  }
+
+  const data = (await res.json()) as { files?: Array<{ id: string; name?: string }> };
+  return data.files?.[0]?.id ?? null;
+}
+
 const folderIdCache = new Map<string, string>();
 const syncedFolderPermsCache = new Set<string>();
 

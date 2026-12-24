@@ -26,7 +26,7 @@ interface LoginScreenProps {
   isSyncingDirectory: boolean;
   googleAuthNotice: string | null;
   onConnectGoogleAndSync: () => Promise<void>;
-  onLoginSuccess: (user: AppUser) => void;
+  onLoginSuccess: (user: AppUser) => void | Promise<void>;
   onLoginFailure: (attemptedUserId: string, reason: string) => void;
 }
 
@@ -70,7 +70,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           onLoginFailure(trimmedId, 'Account disabled');
         } else if (result.reason === 'NOT_FOUND') {
           setError(
-            defaultSpreadsheetId && !googleEmail
+            !googleEmail
               ? 'Account not found in this browser yet. Connect Google below first to sync People_Data accounts, then sign in again.'
               : 'Invalid User ID or Password.'
           );
@@ -82,7 +82,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         return;
       }
 
-      onLoginSuccess(result.user);
+      await onLoginSuccess(result.user);
     } finally {
       setIsSubmitting(false);
     }
@@ -239,7 +239,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </form>
 
                 {/* Google Sheet Quick Connect so Main Form opens immediately after Sign In */}
-                {defaultSpreadsheetId && (
+                {(defaultSpreadsheetId || !googleEmail) && (
                   <div className="mt-6 pt-5 border-t border-slate-200 space-y-3">
                     {googleEmail ? (
                       <div className="flex items-start gap-2 text-xs text-emerald-800">
@@ -251,7 +251,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     ) : (
                       <>
                         <p className="text-xs text-slate-600 leading-relaxed">
-                          Connect Google before signing in to sync <span className="font-mono text-slate-800">User_Accounts</span> and open the Main Form immediately.
+                          First time on this browser? Connect your shared Google account to sync <span className="font-mono text-slate-800">User_Accounts</span> and open the Records Form directly.
                         </p>
                         {googleAuthNotice && (
                           <div

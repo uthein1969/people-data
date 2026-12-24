@@ -45,12 +45,20 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (): Promise<{
+export const googleSignIn = async (
+  loginHint?: string
+): Promise<{
   user: User;
   accessToken: string;
 } | null> => {
   try {
     isSigningIn = true;
+    const trimmedHint = (loginHint || '').trim();
+    provider.setCustomParameters(
+      trimmedHint
+        ? { prompt: 'select_account', login_hint: trimmedHint }
+        : { prompt: 'select_account' }
+    );
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
