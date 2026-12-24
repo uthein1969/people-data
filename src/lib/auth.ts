@@ -56,7 +56,7 @@ export const googleSignIn = async (
     const trimmedHint = (loginHint || '').trim();
     provider.setCustomParameters(
       trimmedHint
-        ? { prompt: 'select_account', login_hint: trimmedHint }
+        ? { login_hint: trimmedHint }
         : { prompt: 'select_account' }
     );
     const result = await signInWithPopup(auth, provider);
