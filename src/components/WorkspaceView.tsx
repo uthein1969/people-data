@@ -2276,146 +2276,147 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             </nav>
           </div>
 
-          {/* Connected Spreadsheet Controls */}
-          {spreadsheet ? (
-            <>
-              <div className="pt-4 border-t border-slate-200">
-                <p className="px-2 text-xs font-semibold text-slate-500 mb-2">
-                  Google Spreadsheet
-                </p>
-                <div className="px-2">
-                  <p className="text-sm font-semibold text-slate-900 break-words">
-                    {spreadsheet.title}
+          {/* Connected Spreadsheet Controls (hidden for View & Search User role) */}
+          {activeUser.role !== 'viewer' &&
+            (spreadsheet ? (
+              <>
+                <div className="pt-4 border-t border-slate-200">
+                  <p className="px-2 text-xs font-semibold text-slate-500 mb-2">
+                    Google Spreadsheet
                   </p>
-                  <div className="mt-3 flex flex-col gap-1.5">
-                    <a
-                      href={spreadsheet.spreadsheetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 text-xs font-medium text-emerald-700 hover:text-emerald-800 py-1"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">Open in Google Sheets</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        skipAutoOpenRef.current = true;
-                        setSpreadsheet(null);
-                        setActiveSheet(null);
-                        setHeaders([]);
-                        setRecords([]);
-                        setAuditLogs((prev) => prev.filter((l) => !l.syncedToSheet));
-                        setSheetError(null);
-                        setSection('records');
-                        setSidebarOpen(false);
-                      }}
-                      className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 py-1 text-left"
-                    >
-                      <FolderSync className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Switch Sheet</span>
-                    </button>
+                  <div className="px-2">
+                    <p className="text-sm font-semibold text-slate-900 break-words">
+                      {spreadsheet.title}
+                    </p>
+                    <div className="mt-3 flex flex-col gap-1.5">
+                      <a
+                        href={spreadsheet.spreadsheetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 text-xs font-medium text-emerald-700 hover:text-emerald-800 py-1"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">Open in Google Sheets</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          skipAutoOpenRef.current = true;
+                          setSpreadsheet(null);
+                          setActiveSheet(null);
+                          setHeaders([]);
+                          setRecords([]);
+                          setAuditLogs((prev) => prev.filter((l) => !l.syncedToSheet));
+                          setSheetError(null);
+                          setSection('records');
+                          setSidebarOpen(false);
+                        }}
+                        className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 py-1 text-left"
+                      >
+                        <FolderSync className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Switch Sheet</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Data Sheet Tabs (System sheets User_Accounts & Audit_Logs managed in dedicated sections) */}
-              <div className="pt-4 border-t border-slate-200">
-                <p className="px-2 text-xs font-semibold text-slate-500 mb-2">
-                  Data Sheet Tabs
-                </p>
-                <nav className="space-y-1">
-                  {dataSheetTabs.map((tab) => {
-                    const isActive = section === 'records' && activeSheet?.sheetId === tab.sheetId;
-                    return (
-                      <button
-                        key={tab.sheetId}
-                        type="button"
-                        onClick={() => handleSelectTab(tab)}
-                        className={`w-full px-2.5 py-2 rounded-lg text-left text-sm transition-colors truncate ${
-                          isActive
-                            ? 'bg-emerald-50 text-emerald-900 font-semibold'
-                            : 'text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        {tab.title}
-                      </button>
-                    );
-                  })}
-                </nav>
-              </div>
-
-              {/* Active Columns List */}
-              <div className="pt-4 border-t border-slate-200">
-                <div className="px-2 flex items-center justify-between gap-2 mb-2">
-                  <p className="text-xs font-semibold text-slate-500">
-                    Columns ({headers.length})
+                {/* Data Sheet Tabs (System sheets User_Accounts & Audit_Logs managed in dedicated sections) */}
+                <div className="pt-4 border-t border-slate-200">
+                  <p className="px-2 text-xs font-semibold text-slate-500 mb-2">
+                    Data Sheet Tabs
                   </p>
-                  {headers.length > 0 && permissions.canAddColumn && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAddColumnOpen(true);
-                        setSidebarOpen(false);
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Add</span>
-                    </button>
+                  <nav className="space-y-1">
+                    {dataSheetTabs.map((tab) => {
+                      const isActive = section === 'records' && activeSheet?.sheetId === tab.sheetId;
+                      return (
+                        <button
+                          key={tab.sheetId}
+                          type="button"
+                          onClick={() => handleSelectTab(tab)}
+                          className={`w-full px-2.5 py-2 rounded-lg text-left text-sm transition-colors truncate ${
+                            isActive
+                              ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {tab.title}
+                        </button>
+                      );
+                    })}
+                  </nav>
+                </div>
+
+                {/* Active Columns List */}
+                <div className="pt-4 border-t border-slate-200">
+                  <div className="px-2 flex items-center justify-between gap-2 mb-2">
+                    <p className="text-xs font-semibold text-slate-500">
+                      Columns ({headers.length})
+                    </p>
+                    {headers.length > 0 && permissions.canAddColumn && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddColumnOpen(true);
+                          setSidebarOpen(false);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Add</span>
+                      </button>
+                    )}
+                  </div>
+                  {headers.length > 0 ? (
+                    <ul className="px-2 space-y-1 max-h-44 overflow-y-auto">
+                      {headers.map((h, i) => (
+                        <li
+                          key={h}
+                          className="flex items-center justify-between gap-2 py-1 text-xs text-slate-700"
+                        >
+                          <span className="truncate">{getColumnDisplayLabel(h)}</span>
+                          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                            {String(i + 1).padStart(2, '0')}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="px-2 text-xs text-slate-400">—</p>
                   )}
                 </div>
-                {headers.length > 0 ? (
-                  <ul className="px-2 space-y-1 max-h-44 overflow-y-auto">
-                    {headers.map((h, i) => (
-                      <li
-                        key={h}
-                        className="flex items-center justify-between gap-2 py-1 text-xs text-slate-700"
-                      >
-                        <span className="truncate">{getColumnDisplayLabel(h)}</span>
-                        <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                          {String(i + 1).padStart(2, '0')}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+              </>
+            ) : (
+              <div className="pt-4 border-t border-slate-200">
+                <p className="px-2 text-xs font-semibold text-slate-500 mb-2">
+                  Recent Spreadsheets
+                </p>
+                {!googleToken ? (
+                  <p className="px-2 text-xs text-slate-500 leading-relaxed">
+                    Connect Google Sheets to open recent spreadsheets.
+                  </p>
+                ) : recentSheets.length === 0 ? (
+                  <p className="px-2 text-xs text-slate-500 leading-relaxed">
+                    No spreadsheets opened in this browser yet.
+                  </p>
                 ) : (
-                  <p className="px-2 text-xs text-slate-400">—</p>
+                  <div className="space-y-1">
+                    {recentSheets.map((item) => (
+                      <button
+                        key={item.spreadsheetId}
+                        type="button"
+                        onClick={() => {
+                          setSidebarOpen(false);
+                          handleConnectSpreadsheet(item.spreadsheetId);
+                        }}
+                        className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-700 hover:bg-slate-100 truncate transition-colors"
+                      >
+                        {item.title}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
-            </>
-          ) : (
-            <div className="pt-4 border-t border-slate-200">
-              <p className="px-2 text-xs font-semibold text-slate-500 mb-2">
-                Recent Spreadsheets
-              </p>
-              {!googleToken ? (
-                <p className="px-2 text-xs text-slate-500 leading-relaxed">
-                  Connect Google Sheets to open recent spreadsheets.
-                </p>
-              ) : recentSheets.length === 0 ? (
-                <p className="px-2 text-xs text-slate-500 leading-relaxed">
-                  No spreadsheets opened in this browser yet.
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {recentSheets.map((item) => (
-                    <button
-                      key={item.spreadsheetId}
-                      type="button"
-                      onClick={() => {
-                        setSidebarOpen(false);
-                        handleConnectSpreadsheet(item.spreadsheetId);
-                      }}
-                      className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-700 hover:bg-slate-100 truncate transition-colors"
-                    >
-                      {item.title}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+            ))}
         </div>
 
         {/* Bottom Active App User & Google Connection Controls */}
