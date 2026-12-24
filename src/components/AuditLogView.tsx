@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   RefreshCw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -33,6 +34,7 @@ interface AuditLogViewProps {
   onRequestInitSystemSheets: () => void;
   onExportCsv: (filteredLogs: AuditLogEntry[]) => void;
   onRequestSyncPendingLogs: () => void;
+  onRequestClearLogs: () => void;
 }
 
 const CATEGORIES: Array<{ value: 'ALL' | AuditCategory; label: string }> = [
@@ -56,6 +58,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
   onRequestInitSystemSheets,
   onExportCsv,
   onRequestSyncPendingLogs,
+  onRequestClearLogs,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | AuditCategory>('ALL');
@@ -148,6 +151,18 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
             >
               <CloudUpload className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
               <span>Save Pending ({pendingCount}) to {AUDIT_LOGS_SHEET_TITLE}</span>
+            </button>
+          )}
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onRequestClearLogs}
+              disabled={logs.length === 0 || isLoading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 hover:border-red-300 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Clear Logs</span>
             </button>
           )}
 

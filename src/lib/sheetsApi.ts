@@ -925,3 +925,22 @@ export async function appendAuditLogRows(
     }
   );
 }
+
+/**
+ * Clears all audit log data rows (A2:J) from the Audit_Logs sheet while preserving Row 1 headers.
+ */
+export async function clearAuditLogsSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabTitle: string = AUDIT_LOGS_SHEET_TITLE
+): Promise<void> {
+  const range = encodeURIComponent(`${escapeSheetTitle(tabTitle)}!A2:J`);
+  await sheetsFetch(
+    `${SHEETS_API_BASE}/${spreadsheetId}/values/${range}:clear`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }
+  );
+}

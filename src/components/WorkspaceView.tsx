@@ -53,6 +53,7 @@ import {
   appendAuditLogRows,
   appendRow,
   appendUserAccountRow,
+  clearAuditLogsSheet,
   createSpreadsheet,
   deleteRows,
   deleteUserAccountRow,
@@ -2035,6 +2036,61 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     });
   };
 
+  const handleRequestClearLogs = () => {
+    if (activeUser.role !== 'admin' || !permissions.canViewAllAuditLogs) {
+      showToast('Permission denied. Only Admin Users can clear audit logs.', 'error');
+      return;
+    }
+    if (auditLogs.length === 0) return;
+
+    const totalCount = auditLogs.length;
+    const savedCount = auditLogs.filter((l) => l.syncedToSheet).length;
+
+    setConfirmDialog({
+      isOpen: true,
+      title: `Permanently clear all ${totalCount} audit log(s)?`,
+      description:
+        spreadsheet && auditSheetTab
+          ? `Clears all rows below Row 1 in "${spreadsheet.title} / ${auditSheetTab.title}" and clears the current session log list. Column headers will remain intact.`
+          : 'Clears all local audit log entries from this session.',
+      details: [
+        ...(spreadsheet
+          ? [
+              {
+                label: 'Target Sheet',
+                value: `${spreadsheet.title} / ${auditSheetTab?.title || AUDIT_LOGS_SHEET_TITLE}`,
+              },
+            ]
+          : []),
+        { label: 'Total Events to Clear', value: String(totalCount) },
+        { label: 'Saved Sheet Rows', value: String(savedCount) },
+      ],
+      confirmLabel: 'Clear All Logs',
+      cancelLabel: 'Cancel',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          if (spreadsheet && auditSheetTab && googleToken) {
+            await clearAuditLogsSheet(
+              googleToken,
+              spreadsheet.spreadsheetId,
+              auditSheetTab.title
+            );
+          }
+          setAuditLogs([]);
+          auditLogsRef.current = [];
+          showToast(
+            spreadsheet && auditSheetTab
+              ? `Cleared all audit logs from ${auditSheetTab.title}.`
+              : 'Audit logs cleared.'
+          );
+        } catch (err) {
+          handleApiError(err, 'sheet');
+        }
+      },
+    });
+  };
+
   // --- Switch Login User ---
 
   const handleUserLoginSuccess = (loggedInUser: AppUser) => {
@@ -2606,6 +2662,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onRequestInitSystemSheets={handleRequestInitSystemSheets}
               onExportCsv={handleExportAuditCsv}
               onRequestSyncPendingLogs={handleRequestSyncPendingLogs}
+              onRequestClearLogs={handleRequestClearLogs}
             />
           ) : !googleToken || !googleUser ? (
             <div className="max-w-2xl mx-auto px-4 sm:px-6 py-14">
