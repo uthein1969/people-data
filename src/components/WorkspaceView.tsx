@@ -282,12 +282,14 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     }
   }, [googleToken]);
 
-  // Redirect away from admin-only Users tab if role changes to non-admin
+  // Redirect away from restricted tabs if role changes
   useEffect(() => {
     if (section === 'users' && !permissions.canManageUsers) {
       setSection('records');
+    } else if (section === 'audit' && activeUser.role === 'viewer') {
+      setSection('records');
     }
-  }, [section, permissions.canManageUsers]);
+  }, [section, permissions.canManageUsers, activeUser.role]);
 
   const showToast = useCallback((message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
@@ -2253,26 +2255,28 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setSection('audit');
-                  setSidebarOpen(false);
-                }}
-                className={`w-full px-2.5 py-2 rounded-lg text-left text-sm flex items-center justify-between gap-2 transition-colors ${
-                  section === 'audit'
-                    ? 'bg-emerald-50 text-emerald-900 font-semibold'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <ClipboardList className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate">Audit Logs</span>
-                </span>
-                <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                  {visibleAuditLogs.length}
-                </span>
-              </button>
+              {activeUser.role !== 'viewer' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSection('audit');
+                    setSidebarOpen(false);
+                  }}
+                  className={`w-full px-2.5 py-2 rounded-lg text-left text-sm flex items-center justify-between gap-2 transition-colors ${
+                    section === 'audit'
+                      ? 'bg-emerald-50 text-emerald-900 font-semibold'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <ClipboardList className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">Audit Logs</span>
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                    {visibleAuditLogs.length}
+                  </span>
+                </button>
+              )}
             </nav>
           </div>
 
@@ -2651,7 +2655,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               onRequestDeleteUser={handleRequestDeleteUser}
               onRequestShareUserSheet={handleRequestShareUserSheet}
             />
-          ) : section === 'audit' ? (
+          ) : section === 'audit' && activeUser.role !== 'viewer' ? (
             <AuditLogView
               spreadsheetTitle={spreadsheet?.title ?? null}
               hasSystemSheets={hasSystemSheets}
