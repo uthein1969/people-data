@@ -1211,8 +1211,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       description:
         uploadsToRun.length > 0
           ? isEdit
-            ? `Uploads ${uploadsToRun.length} document file(s) to Google Drive, updates Row ${targetRow} in "${activeSheet.title}", and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`
-            : `Uploads ${uploadsToRun.length} document file(s) to Google Drive, appends a new row to "${activeSheet.title}", and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`
+            ? `Uploads ${uploadsToRun.length} document file(s) to Google Drive ("People_Data" folder), updates Row ${targetRow} in "${activeSheet.title}", and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`
+            : `Uploads ${uploadsToRun.length} document file(s) to Google Drive ("People_Data" folder), appends a new row to "${activeSheet.title}", and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`
           : isEdit
           ? `Overwrites Row ${targetRow} in "${activeSheet.title}" and logs this edit in ${AUDIT_LOGS_SHEET_TITLE}.`
           : `Appends a new row to "${activeSheet.title}" and logs this action in ${AUDIT_LOGS_SHEET_TITLE}.`,

@@ -87,11 +87,10 @@ export function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test((value || '').trim());
 }
 
-export function getAttachmentFolderName(spreadsheetTitle: string): string {
-  const clean = (spreadsheetTitle || 'People_Data')
-    .trim()
-    .replace(/[\\/:*?"<>|]/g, '_');
-  return `${clean}_Attachments`;
+export const ATTACHMENTS_FOLDER_NAME = 'People_Data';
+
+export function getAttachmentFolderName(_spreadsheetTitle?: string): string {
+  return ATTACHMENTS_FOLDER_NAME;
 }
 
 function escapeDriveQueryValue(val: string): string {
@@ -99,43 +98,21 @@ function escapeDriveQueryValue(val: string): string {
 }
 
 const folderIdCache = new Map<string, string>();
+const syncedFolderPermsCache = new Set<string>();
 
 /**
- * Finds an existing attachments folder in Google Drive linked to the spreadsheet
- * via appProperties.spreadsheetId (or exact folder name fallback).
+ * Finds the existing "People_Data" folder in Google Drive.
  */
 export async function findAttachmentsFolder(
   accessToken: string,
   spreadsheetId: string,
-  spreadsheetTitle: string
+  spreadsheetTitle?: string
 ): Promise<string | null> {
-  const cached = folderIdCache.get(spreadsheetId);
+  const folderName = getAttachmentFolderName(spreadsheetTitle);
+  const cacheKey = `${spreadsheetId}:${folderName}`;
+  const cached = folderIdCache.get(cacheKey);
   if (cached) return cached;
 
-  const byPropQuery = `mimeType='application/vnd.google-apps.folder' and trashed=false and appProperties has { key='sheetledgerSpreadsheetId' and value='${escapeDriveQueryValue(
-    spreadsheetId
-  )}' }`;
-
-  const propRes = await fetch(
-    `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
-      byPropQuery
-    )}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
-
-  if (propRes.ok) {
-    const propData = (await propRes.json()) as { files?: Array<{ id: string }> };
-    if (propData.files?.[0]?.id) {
-      folderIdCache.set(spreadsheetId, propData.files[0].id);
-      return propData.files[0].id;
-    }
-  } else if (propRes.status === 401 || propRes.status === 403) {
-    throw await parseDriveError(propRes);
-  }
-
-  const folderName = getAttachmentFolderName(spreadsheetTitle);
   const byNameQuery = `mimeType='application/vnd.google-apps.folder' and trashed=false and name='${escapeDriveQueryValue(
     folderName
   )}'`;
@@ -143,7 +120,7 @@ export async function findAttachmentsFolder(
   const nameRes = await fetch(
     `${DRIVE_API_BASE}/files?q=${encodeURIComponent(
       byNameQuery
-    )}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    )}&orderBy=createdTime%20asc&fields=files(id,name)&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
@@ -155,7 +132,7 @@ export async function findAttachmentsFolder(
 
   const nameData = (await nameRes.json()) as { files?: Array<{ id: string }> };
   if (nameData.files?.[0]?.id) {
-    folderIdCache.set(spreadsheetId, nameData.files[0].id);
+    folderIdCache.set(cacheKey, nameData.files[0].id);
     return nameData.files[0].id;
   }
 
@@ -163,7 +140,7 @@ export async function findAttachmentsFolder(
 }
 
 /**
- * Mirrors user permissions from the People_Data spreadsheet onto the attachments folder
+ * Mirrors user permissions from the People_Data spreadsheet onto the "People_Data" Drive folder
  * so View Users & Edit Users who have access to People_Data can also view attached NRC/Passport photos.
  */
 async function syncSpreadsheetPermissionsToFolder(
@@ -225,23 +202,28 @@ async function syncSpreadsheetPermissionsToFolder(
 }
 
 /**
- * Finds or creates the Google Drive attachments folder for the active spreadsheet.
+ * Finds or creates the "People_Data" folder in Google Drive for saving record attachments.
  */
 export async function ensureAttachmentsFolder(
   accessToken: string,
   spreadsheetId: string,
-  spreadsheetTitle: string
+  spreadsheetTitle?: string
 ): Promise<string> {
+  const folderName = getAttachmentFolderName(spreadsheetTitle);
+  const cacheKey = `${spreadsheetId}:${folderName}`;
   const existingId = await findAttachmentsFolder(
     accessToken,
     spreadsheetId,
     spreadsheetTitle
   );
   if (existingId) {
+    if (!syncedFolderPermsCache.has(existingId)) {
+      syncedFolderPermsCache.add(existingId);
+      await syncSpreadsheetPermissionsToFolder(accessToken, spreadsheetId, existingId);
+    }
     return existingId;
   }
 
-  const folderName = getAttachmentFolderName(spreadsheetTitle);
   const createRes = await fetch(
     `${DRIVE_API_BASE}/files?fields=id,name&supportsAllDrives=true`,
     {
@@ -265,9 +247,10 @@ export async function ensureAttachmentsFolder(
   }
 
   const created = (await createRes.json()) as { id: string };
-  folderIdCache.set(spreadsheetId, created.id);
+  folderIdCache.set(cacheKey, created.id);
+  syncedFolderPermsCache.add(created.id);
 
-  // Mirror existing People_Data share permissions onto the new attachments folder
+  // Mirror existing People_Data share permissions onto the new "People_Data" folder
   await syncSpreadsheetPermissionsToFolder(accessToken, spreadsheetId, created.id);
   return created.id;
 }

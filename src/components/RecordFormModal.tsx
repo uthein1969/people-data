@@ -368,7 +368,7 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
       if (change?.file) {
         summaryDetails.push({
           label: docType,
-          value: `Upload "${change.file.name}" (${formatBytes(change.file.size)}) to Google Drive`,
+          value: `Upload "${change.file.name}" (${formatBytes(change.file.size)}) to Drive / People_Data`,
         });
       } else if (change?.removed) {
         summaryDetails.push({
@@ -577,7 +577,7 @@ export const RecordFormModal: React.FC<RecordFormModalProps> = ({
                     Identity Document Attachments
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    Attach NRC Front, NRC Back (2 photos), and Passport (1 photo). Files are saved to Google Drive and linked in Google Sheets.
+                    Attach NRC Front, NRC Back (2 photos), and Passport (1 photo). Files are saved in your Google Drive &ldquo;People_Data&rdquo; folder and linked in Google Sheets.
                   </p>
                 </div>
                 <span className="text-[11px] font-mono text-slate-400 shrink-0">
